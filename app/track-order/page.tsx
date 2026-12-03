@@ -8,6 +8,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Eye,
   Home,
   MapPin,
@@ -21,6 +22,7 @@ import {
 } from "lucide-react";
 import { KEYS, inr, useStored } from "@/lib/izha-store";
 import { DEFAULT_ORDERS, type DemoOrder } from "@/lib/demo-store";
+import { apiUrl } from "@/lib/api-config";
 import {
   PageShell,
   PageTitle,
@@ -68,6 +70,27 @@ type TrackedOrder = {
   paymentMethod: string;
   paymentStatus: string;
   trackingNumber?: string | null;
+  shiprocketOrderId?: string | null;
+  shiprocketShipmentId?: string | null;
+  courierName?: string | null;
+  trackingUrl?: string | null;
+};
+
+type LiveTrackingScan = {
+  date: string;
+  status: string;
+  activity: string;
+  location: string;
+};
+
+type LiveShiprocketTracking = {
+  currentStatus?: string | null;
+  mappedOrderStatus?: string | null;
+  awbCode?: string | null;
+  courierName?: string | null;
+  etd?: string | null;
+  trackingUrl?: string | null;
+  activities: LiveTrackingScan[];
 };
 
 const TIMELINE_STEPS = [
@@ -153,6 +176,8 @@ function TrackOrderContent() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [showAllOrders, setShowAllOrders] = useState(false);
+  const [liveTracking, setLiveTracking] = useState<LiveShiprocketTracking | null>(null);
+  const [liveTrackingLoading, setLiveTrackingLoading] = useState(false);
 
   const lookupOrders = async (phoneToQuery: string) => {
     const cleanPhone = phoneToQuery.replace(/\D/g, "");
@@ -285,6 +310,47 @@ function TrackOrderContent() {
   };
 
   const activeOrder = orders.find((o) => o.orderNumber === selectedOrderNumber) || orders[0];
+
+  // Fetch live Shiprocket courier checkpoints whenever an order has a Shiprocket AWB
+  useEffect(() => {
+    const awb = activeOrder?.trackingNumber;
+    const isShiprocketOrder = Boolean(activeOrder?.shiprocketShipmentId || activeOrder?.courierName || activeOrder?.trackingUrl);
+    if (!awb || (!isShiprocketOrder && (awb.startsWith("COD-") || awb.startsWith("pay_")))) {
+      setLiveTracking(null);
+      return;
+    }
+
+    let cancelled = false;
+    setLiveTrackingLoading(true);
+    fetch(apiUrl(`/shiprocket/track/${encodeURIComponent(awb)}`))
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && data?.success && data.tracking) {
+          setLiveTracking(data.tracking);
+          if (data.tracking.mappedOrderStatus && activeOrder?.orderNumber) {
+            setOrders((prev) =>
+              prev.map((o) =>
+                o.orderNumber === activeOrder.orderNumber && o.status !== data.tracking.mappedOrderStatus
+                  ? { ...o, status: data.tracking.mappedOrderStatus }
+                  : o
+              )
+            );
+          }
+        } else if (!cancelled) {
+          setLiveTracking(null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLiveTracking(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLiveTrackingLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrder?.orderNumber, activeOrder?.trackingNumber, activeOrder?.shiprocketShipmentId, activeOrder?.courierName, activeOrder?.trackingUrl]);
 
   const normStatus = (activeOrder?.status || "").toLowerCase().trim();
   const isCancelled = normStatus.includes("cancel");
@@ -554,18 +620,80 @@ function TrackOrderContent() {
                 )}
               </div>
 
-              {/* Courier Tracking Reference */}
-              {activeOrder.trackingNumber && (
-                <div className="rounded-xl border border-[#E8CFD2] bg-[#FAF1E4]/50 p-3.5 text-[13px] text-[#6f6565]">
+              {/* Courier Tracking Reference & Live Shiprocket Scans */}
+              {(activeOrder.trackingNumber || activeOrder.courierName) && (
+                <div className="space-y-3 rounded-xl border border-[#E8CFD2] bg-[#FAF1E4]/50 p-3.5 text-[13px] text-[#6f6565]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 font-medium text-[#332B2B]">
                       <Truck size={16} className="text-[#B20947]" />
-                      Courier Tracking Reference:
+                      {activeOrder.courierName || liveTracking?.courierName
+                        ? `Courier: ${activeOrder.courierName || liveTracking?.courierName}`
+                        : "Courier Tracking Reference:"}
                     </span>
-                    <span className="rounded bg-white px-2 py-0.5 font-mono text-[12px] font-semibold text-[#B20947] shadow-sm">
-                      {activeOrder.trackingNumber}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeOrder.trackingNumber && (
+                        <span className="rounded bg-white px-2 py-0.5 font-mono text-[12px] font-semibold text-[#B20947] shadow-sm">
+                          {activeOrder.trackingNumber}
+                        </span>
+                      )}
+                      {(activeOrder.trackingUrl || liveTracking?.trackingUrl) && (
+                        <a
+                          href={activeOrder.trackingUrl || liveTracking?.trackingUrl || "#"}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded bg-[#B20947] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#8F0638]"
+                        >
+                          Live Track <ExternalLink size={12} />
+                        </a>
+                      )}
+                    </div>
                   </div>
+
+                  {liveTrackingLoading && (
+                    <p className="text-[12px] text-[#6f6565]">Fetching live courier scan updates...</p>
+                  )}
+
+                  {!liveTrackingLoading && liveTracking && (
+                    <div className="space-y-2 border-t border-[#E8CFD2] pt-2.5">
+                      {(liveTracking.currentStatus || liveTracking.etd) && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                          {liveTracking.currentStatus && (
+                            <span>
+                              Live Status:{" "}
+                              <strong className="text-[#332B2B]">{liveTracking.currentStatus}</strong>
+                            </span>
+                          )}
+                          {liveTracking.etd && (
+                            <span>
+                              Est. Delivery:{" "}
+                              <strong className="text-[#332B2B]">{liveTracking.etd}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {liveTracking.activities.length > 0 && (
+                        <ul className="mt-2 space-y-2">
+                          {liveTracking.activities.slice(0, 5).map((scan, idx) => (
+                            <li
+                              key={`${scan.date}-${idx}`}
+                              className="flex items-start gap-2.5 rounded-lg bg-white/80 p-2 text-[12px]"
+                            >
+                              <MapPin size={14} className="mt-0.5 shrink-0 text-[#B20947]" />
+                              <div className="min-w-0 flex-1">
+                                <p className="font-medium text-[#332B2B]">
+                                  {scan.activity || scan.status}
+                                </p>
+                                <p className="text-[11px] text-[#6f6565]">
+                                  {[scan.location, scan.date].filter(Boolean).join(" · ")}
+                                </p>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

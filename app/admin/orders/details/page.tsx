@@ -4,7 +4,18 @@ import { Suspense, useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Calendar, CreditCard, MapPin, Package, Trash2, User } from "lucide-react";
+import {
+  ArrowLeft,
+  Calendar,
+  CreditCard,
+  ExternalLink,
+  FileText,
+  MapPin,
+  Package,
+  Trash2,
+  Truck,
+  User,
+} from "lucide-react";
 import { KEYS, inr, useStored } from "@/lib/izha-store";
 import {
   DEFAULT_ADMIN_PRODUCTS,
@@ -151,6 +162,31 @@ function OrderDetailsInner() {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Shiprocket shipment controls
+  const [srWeight, setSrWeight] = useState("0.5");
+  const [srLength, setSrLength] = useState("30");
+  const [srBreadth, setSrBreadth] = useState("25");
+  const [srHeight, setSrHeight] = useState("5");
+  const [srBusy, setSrBusy] = useState<null | "ship" | "awb" | "label" | "cancel">(null);
+  const [srNotice, setSrNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [srConfigured, setSrConfigured] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const adminToken = typeof window !== "undefined" ? localStorage.getItem("izha_admin_token") : null;
+    const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
+    fetch(apiUrl("/shiprocket/status"), {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-request": "true",
+      },
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.success) setSrConfigured(Boolean(data.configured));
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     const adminToken = typeof window !== "undefined" ? localStorage.getItem("izha_admin_token") : null;
     const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
@@ -192,6 +228,11 @@ function OrderDetailsInner() {
         paymentMethod: bo.paymentMethod || "COD",
         paymentStatus: bo.paymentStatus || "Pending",
         paymentRef: bo.paymentRef || bo.trackingNumber || "N/A",
+        trackingNumber: bo.trackingNumber || null,
+        shiprocketOrderId: bo.shiprocketOrderId || null,
+        shiprocketShipmentId: bo.shiprocketShipmentId || null,
+        courierName: bo.courierName || null,
+        trackingUrl: bo.trackingUrl || null,
         status: overrides[id] || bo.status || "Processing",
         source: "Direct",
       };
@@ -341,6 +382,134 @@ function OrderDetailsInner() {
     }
 
     router.push("/admin/orders");
+  };
+
+  const getAuthHeaders = (): Record<string, string> => {
+    const adminToken = typeof window !== "undefined" ? localStorage.getItem("izha_admin_token") : null;
+    const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
+    return {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      "x-admin-request": "true",
+    };
+  };
+
+  const applyShiprocketUpdate = (updatedOrder: any) => {
+    if (!updatedOrder || !order) return;
+    const patch: Partial<DemoOrder> = {
+      status: (updatedOrder.status as OrderStatus) || order.status,
+      trackingNumber: updatedOrder.trackingNumber || order.trackingNumber || null,
+      shiprocketOrderId: updatedOrder.shiprocketOrderId || order.shiprocketOrderId || null,
+      shiprocketShipmentId: updatedOrder.shiprocketShipmentId || order.shiprocketShipmentId || null,
+      courierName: updatedOrder.courierName || order.courierName || null,
+      trackingUrl: updatedOrder.trackingUrl || order.trackingUrl || null,
+    };
+    setServerOrder((prev) => (prev ? { ...prev, ...patch } : prev));
+    setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, ...patch } : o)));
+  };
+
+  const handleShipWithShiprocket = async () => {
+    if (!order || srBusy) return;
+    setSrBusy("ship");
+    setSrNotice(null);
+    try {
+      const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/ship`), {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          weight: Number(srWeight) || 0.5,
+          length: Number(srLength) || 30,
+          breadth: Number(srBreadth) || 25,
+          height: Number(srHeight) || 5,
+          assignCourier: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setSrNotice({ type: "error", text: data.message || "Failed to create Shiprocket shipment." });
+      } else {
+        if (data.order) applyShiprocketUpdate(data.order);
+        const warnText =
+          Array.isArray(data.warnings) && data.warnings.length > 0
+            ? ` (${data.warnings.join(" ")})`
+            : "";
+        setSrNotice({ type: "success", text: `${data.message || "Shipped via Shiprocket."}${warnText}` });
+      }
+    } catch {
+      setSrNotice({ type: "error", text: "Unable to reach Shiprocket backend endpoint." });
+    } finally {
+      setSrBusy(null);
+    }
+  };
+
+  const handleAssignAwb = async () => {
+    if (!order || srBusy) return;
+    setSrBusy("awb");
+    setSrNotice(null);
+    try {
+      const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/assign-awb`), {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setSrNotice({ type: "error", text: data.message || "Failed to assign AWB." });
+      } else {
+        if (data.order) applyShiprocketUpdate(data.order);
+        setSrNotice({ type: "success", text: data.message || "AWB assigned successfully." });
+      }
+    } catch {
+      setSrNotice({ type: "error", text: "Unable to assign AWB right now." });
+    } finally {
+      setSrBusy(null);
+    }
+  };
+
+  const handleDownloadLabel = async () => {
+    if (!order || srBusy) return;
+    setSrBusy("label");
+    setSrNotice(null);
+    try {
+      const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/label`), {
+        method: "POST",
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success || !data.labelUrl) {
+        setSrNotice({ type: "error", text: data.message || "Shipping label is not available yet." });
+      } else {
+        window.open(data.labelUrl, "_blank", "noopener,noreferrer");
+        setSrNotice({ type: "success", text: "Shipping label opened in a new tab." });
+      }
+    } catch {
+      setSrNotice({ type: "error", text: "Unable to generate shipping label." });
+    } finally {
+      setSrBusy(null);
+    }
+  };
+
+  const handleCancelShiprocket = async () => {
+    if (!order || srBusy) return;
+    setSrBusy("cancel");
+    setSrNotice(null);
+    try {
+      const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/cancel`), {
+        method: "POST",
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setSrNotice({ type: "error", text: data.message || "Failed to cancel Shiprocket shipment." });
+      } else {
+        if (data.order) applyShiprocketUpdate(data.order);
+        setSrNotice({ type: "success", text: data.message || "Shiprocket shipment cancelled." });
+      }
+    } catch {
+      setSrNotice({ type: "error", text: "Unable to cancel Shiprocket shipment." });
+    } finally {
+      setSrBusy(null);
+    }
   };
 
   return (
@@ -499,6 +668,188 @@ function OrderDetailsInner() {
           >
             View {order.customerName}&apos;s Full Profile
           </Link>
+        </Panel>
+      </div>
+
+      {/* Shiprocket Shipping Integration Panel */}
+      <div className="mt-3 sm:mt-4">
+        <Panel
+          title={
+            <>
+              <Truck size={20} />
+              Shiprocket Shipping
+            </>
+          }
+        >
+          {srConfigured === false && (
+            <div className="mb-4 rounded-sm border border-[#E8B8C5] bg-[#FFF5F7] px-3.5 py-2.5 text-[12px] text-[#B20947]">
+              Shiprocket API credentials are not set yet. Add <code>SHIPROCKET_EMAIL</code> and{" "}
+              <code>SHIPROCKET_PASSWORD</code> in <code>izza-backend/.env</code> and restart the backend server to enable live shipping.
+            </div>
+          )}
+
+          {srNotice && (
+            <div
+              className={`mb-4 rounded-sm border px-3.5 py-2.5 text-[13px] ${
+                srNotice.type === "success"
+                  ? "border-[#c7dfc9] bg-[#eef7f0] text-[#3a6b42]"
+                  : "border-[#E8B8C5] bg-[#FFF5F7] text-[#B20947]"
+              }`}
+            >
+              {srNotice.text}
+            </div>
+          )}
+
+          {order.shiprocketOrderId || order.shiprocketShipmentId ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-sm border border-[#E8CFD2] bg-white/80 p-3">
+                  <p className="m-0 text-[10px] uppercase tracking-[0.15em] text-black/50">
+                    Shiprocket Order ID
+                  </p>
+                  <p className="lining-nums m-0 mt-1 font-mono text-[13px] font-semibold text-[#332B2B]">
+                    {order.shiprocketOrderId || "—"}
+                  </p>
+                </div>
+                <div className="rounded-sm border border-[#E8CFD2] bg-white/80 p-3">
+                  <p className="m-0 text-[10px] uppercase tracking-[0.15em] text-black/50">
+                    Shipment ID
+                  </p>
+                  <p className="lining-nums m-0 mt-1 font-mono text-[13px] font-semibold text-[#332B2B]">
+                    {order.shiprocketShipmentId || "—"}
+                  </p>
+                </div>
+                <div className="rounded-sm border border-[#E8CFD2] bg-white/80 p-3">
+                  <p className="m-0 text-[10px] uppercase tracking-[0.15em] text-black/50">
+                    Courier Partner
+                  </p>
+                  <p className="m-0 mt-1 text-[13px] font-semibold text-[#332B2B]">
+                    {order.courierName || "Pending Assignment"}
+                  </p>
+                </div>
+                <div className="rounded-sm border border-[#E8CFD2] bg-white/80 p-3">
+                  <p className="m-0 text-[10px] uppercase tracking-[0.15em] text-black/50">
+                    AWB / Tracking No.
+                  </p>
+                  <p className="lining-nums m-0 mt-1 font-mono text-[13px] font-semibold text-[#B20947]">
+                    {order.trackingNumber || "Not assigned yet"}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {!order.trackingNumber && order.shiprocketShipmentId && (
+                  <button
+                    type="button"
+                    onClick={handleAssignAwb}
+                    disabled={srBusy !== null}
+                    className="inline-flex items-center gap-1.5 rounded-sm bg-[#B20947] px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
+                  >
+                    <Truck size={14} />
+                    {srBusy === "awb" ? "Assigning AWB..." : "Assign Courier & AWB"}
+                  </button>
+                )}
+
+                {order.shiprocketShipmentId && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadLabel}
+                    disabled={srBusy !== null}
+                    className={`${outlineBtn} !py-2 text-[12px]`}
+                  >
+                    <FileText size={14} />
+                    {srBusy === "label" ? "Generating Label..." : "Download Shipping Label"}
+                  </button>
+                )}
+
+                {(order.trackingUrl || order.trackingNumber) && (
+                  <a
+                    href={
+                      order.trackingUrl ||
+                      `https://shiprocket.co/tracking/${encodeURIComponent(order.trackingNumber || "")}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`${outlineBtn} !py-2 text-[12px]`}
+                  >
+                    <ExternalLink size={14} />
+                    Track on Shiprocket
+                  </a>
+                )}
+
+                {order.shiprocketOrderId && order.status !== "Cancelled" && order.status !== "Delivered" && (
+                  <button
+                    type="button"
+                    onClick={handleCancelShiprocket}
+                    disabled={srBusy !== null}
+                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#B20947]/40 bg-transparent px-3.5 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-[#B20947] transition-colors hover:bg-[#B20947] hover:text-white disabled:opacity-50"
+                  >
+                    {srBusy === "cancel" ? "Cancelling..." : "Cancel Shipment"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <p className="m-0 text-[13px] text-black/65">
+                Push this order to Shiprocket to automatically create the shipment, assign a courier AWB, and schedule pickup.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <label className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-black/55">
+                  Weight (kg)
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    value={srWeight}
+                    onChange={(e) => setSrWeight(e.target.value)}
+                    className={`${inputCls} mt-1 !py-2 text-[13px]`}
+                  />
+                </label>
+                <label className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-black/55">
+                  Length (cm)
+                  <input
+                    type="number"
+                    min="1"
+                    value={srLength}
+                    onChange={(e) => setSrLength(e.target.value)}
+                    className={`${inputCls} mt-1 !py-2 text-[13px]`}
+                  />
+                </label>
+                <label className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-black/55">
+                  Breadth (cm)
+                  <input
+                    type="number"
+                    min="1"
+                    value={srBreadth}
+                    onChange={(e) => setSrBreadth(e.target.value)}
+                    className={`${inputCls} mt-1 !py-2 text-[13px]`}
+                  />
+                </label>
+                <label className="block text-[11px] font-semibold uppercase tracking-[0.12em] text-black/55">
+                  Height (cm)
+                  <input
+                    type="number"
+                    min="1"
+                    value={srHeight}
+                    onChange={(e) => setSrHeight(e.target.value)}
+                    className={`${inputCls} mt-1 !py-2 text-[13px]`}
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleShipWithShiprocket}
+                disabled={srBusy !== null || order.status === "Cancelled"}
+                className="inline-flex items-center gap-2 rounded-sm bg-[#B20947] px-5 py-2.5 text-[12px] font-semibold uppercase tracking-[0.15em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
+              >
+                <Truck size={15} />
+                {srBusy === "ship" ? "Creating Shiprocket Shipment..." : "Ship with Shiprocket"}
+              </button>
+            </div>
+          )}
         </Panel>
       </div>
 

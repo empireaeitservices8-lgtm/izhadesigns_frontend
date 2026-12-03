@@ -278,6 +278,11 @@ export type DemoOrder = {
   paymentMethod: "UPI" | "Card" | "NetBanking" | "Cash on Delivery" | "Razorpay" | string;
   paymentStatus: "Paid" | "COD Pending" | "Pending" | string;
   paymentRef: string;
+  trackingNumber?: string | null;
+  shiprocketOrderId?: string | null;
+  shiprocketShipmentId?: string | null;
+  courierName?: string | null;
+  trackingUrl?: string | null;
   status: OrderStatus;
   source: TrafficSource;
 };
