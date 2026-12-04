@@ -167,9 +167,21 @@ function OrderDetailsInner() {
   const [srLength, setSrLength] = useState("30");
   const [srBreadth, setSrBreadth] = useState("25");
   const [srHeight, setSrHeight] = useState("5");
-  const [srBusy, setSrBusy] = useState<null | "ship" | "awb" | "label" | "cancel">(null);
+  const [srBusy, setSrBusy] = useState<null | "ship" | "couriers" | "awb" | "pickup" | "label" | "cancel">(null);
   const [srNotice, setSrNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [srConfigured, setSrConfigured] = useState<boolean | null>(null);
+  const [srCouriers, setSrCouriers] = useState<
+    Array<{
+      courierId: number;
+      courierName: string;
+      rate: number;
+      etd?: string | null;
+      estimatedDeliveryDays?: string | number | null;
+      recommended?: boolean;
+    }>
+  >([]);
+  const [srSelectedCourierId, setSrSelectedCourierId] = useState<string>("");
+  const [srPickupDone, setSrPickupDone] = useState(false);
 
   useEffect(() => {
     const adminToken = typeof window !== "undefined" ? localStorage.getItem("izha_admin_token") : null;
@@ -279,6 +291,48 @@ function OrderDetailsInner() {
     serverOrder ||
     orders.find((o) => o.id === orderId || (o as any).orderNumber === orderId) ||
     (orders.length > 0 && !orderId ? orders[0] : null);
+
+  const hasValidAwb = Boolean(
+    order?.trackingNumber &&
+      order.trackingNumber !== "N/A" &&
+      !String(order.trackingNumber).startsWith("COD-") &&
+      !String(order.trackingNumber).startsWith("pay_")
+  );
+
+  // Auto-load available Shiprocket couriers when shipment is created and AWB is not yet assigned
+  useEffect(() => {
+    if (!order?.id || !order.shiprocketShipmentId || hasValidAwb || order.status === "Cancelled") {
+      return;
+    }
+    if (srCouriers.length > 0) return;
+
+    const adminToken = typeof window !== "undefined" ? localStorage.getItem("izha_admin_token") : null;
+    const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
+    let cancelled = false;
+
+    fetch(
+      apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/couriers?weight=${encodeURIComponent(srWeight || "0.5")}`),
+      {
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          "x-admin-request": "true",
+        },
+      }
+    )
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled && data?.success && Array.isArray(data.couriers) && data.couriers.length > 0) {
+          setSrCouriers(data.couriers);
+          const defaultId = data.recommendedCourier?.courierId || data.couriers[0]?.courierId;
+          if (defaultId) setSrSelectedCourierId(String(defaultId));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [order?.id, order?.shiprocketShipmentId, order?.status, hasValidAwb, srCouriers.length, srWeight]);
 
   if (!order) {
     if (loading) {
@@ -398,14 +452,66 @@ function OrderDetailsInner() {
     if (!updatedOrder || !order) return;
     const patch: Partial<DemoOrder> = {
       status: (updatedOrder.status as OrderStatus) || order.status,
-      trackingNumber: updatedOrder.trackingNumber || order.trackingNumber || null,
-      shiprocketOrderId: updatedOrder.shiprocketOrderId || order.shiprocketOrderId || null,
-      shiprocketShipmentId: updatedOrder.shiprocketShipmentId || order.shiprocketShipmentId || null,
-      courierName: updatedOrder.courierName || order.courierName || null,
-      trackingUrl: updatedOrder.trackingUrl || order.trackingUrl || null,
+      trackingNumber:
+        updatedOrder.trackingNumber !== undefined
+          ? updatedOrder.trackingNumber
+          : order.trackingNumber || null,
+      shiprocketOrderId:
+        updatedOrder.shiprocketOrderId !== undefined
+          ? updatedOrder.shiprocketOrderId
+          : order.shiprocketOrderId || null,
+      shiprocketShipmentId:
+        updatedOrder.shiprocketShipmentId !== undefined
+          ? updatedOrder.shiprocketShipmentId
+          : order.shiprocketShipmentId || null,
+      courierName:
+        updatedOrder.courierName !== undefined
+          ? updatedOrder.courierName
+          : order.courierName || null,
+      trackingUrl:
+        updatedOrder.trackingUrl !== undefined
+          ? updatedOrder.trackingUrl
+          : order.trackingUrl || null,
     };
-    setServerOrder((prev) => (prev ? { ...prev, ...patch } : prev));
-    setOrders((prev) => prev.map((o) => (o.id === order.id ? { ...o, ...patch } : o)));
+    setServerOrder((prev) => (prev ? { ...prev, ...patch } : { ...order, ...patch }));
+    setOrders((prev) => {
+      const next = prev.map((o) => (o.id === order.id ? { ...o, ...patch } : o));
+      try {
+        localStorage.setItem(KEYS.orders, JSON.stringify(next));
+      } catch (_) {}
+      return next;
+    });
+  };
+
+  const handleLoadCouriers = async () => {
+    if (!order || srBusy) return;
+    setSrBusy("couriers");
+    setSrNotice(null);
+    try {
+      const res = await fetch(
+        apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/couriers?weight=${encodeURIComponent(srWeight || "0.5")}`),
+        { headers: getAuthHeaders() }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setSrNotice({ type: "error", text: data.message || "Failed to fetch courier options." });
+      } else if (!Array.isArray(data.couriers) || data.couriers.length === 0) {
+        setSrCouriers([]);
+        setSrNotice({ type: "error", text: "No serviceable couriers found for this PIN code." });
+      } else {
+        setSrCouriers(data.couriers);
+        const defaultId = data.recommendedCourier?.courierId || data.couriers[0]?.courierId;
+        if (defaultId) setSrSelectedCourierId(String(defaultId));
+        setSrNotice({
+          type: "success",
+          text: `${data.couriers.length} courier option${data.couriers.length === 1 ? "" : "s"} loaded. Select one and click Generate AWB.`,
+        });
+      }
+    } catch {
+      setSrNotice({ type: "error", text: "Unable to fetch Shiprocket couriers." });
+    } finally {
+      setSrBusy(null);
+    }
   };
 
   const handleShipWithShiprocket = async () => {
@@ -421,7 +527,7 @@ function OrderDetailsInner() {
           length: Number(srLength) || 30,
           breadth: Number(srBreadth) || 25,
           height: Number(srHeight) || 5,
-          assignCourier: true,
+          assignCourier: false,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -429,11 +535,16 @@ function OrderDetailsInner() {
         setSrNotice({ type: "error", text: data.message || "Failed to create Shiprocket shipment." });
       } else {
         if (data.order) applyShiprocketUpdate(data.order);
+        if (Array.isArray(data.couriers) && data.couriers.length > 0) {
+          setSrCouriers(data.couriers);
+          const defaultId = data.recommendedCourier?.courierId || data.couriers[0]?.courierId;
+          if (defaultId) setSrSelectedCourierId(String(defaultId));
+        }
         const warnText =
           Array.isArray(data.warnings) && data.warnings.length > 0
             ? ` (${data.warnings.join(" ")})`
             : "";
-        setSrNotice({ type: "success", text: `${data.message || "Shipped via Shiprocket."}${warnText}` });
+        setSrNotice({ type: "success", text: `${data.message || "Shiprocket shipment created."}${warnText}` });
       }
     } catch {
       setSrNotice({ type: "error", text: "Unable to reach Shiprocket backend endpoint." });
@@ -447,20 +558,54 @@ function OrderDetailsInner() {
     setSrBusy("awb");
     setSrNotice(null);
     try {
+      const payload: Record<string, any> = {};
+      if (srSelectedCourierId) payload.courierId = Number(srSelectedCourierId);
+
       const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/assign-awb`), {
         method: "POST",
         headers: getAuthHeaders(),
-        body: JSON.stringify({}),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        setSrNotice({ type: "error", text: data.message || "Failed to assign AWB." });
+        setSrNotice({ type: "error", text: data.message || "Failed to generate AWB." });
       } else {
         if (data.order) applyShiprocketUpdate(data.order);
-        setSrNotice({ type: "success", text: data.message || "AWB assigned successfully." });
+        if (data.pickupScheduled) setSrPickupDone(true);
+        setSrNotice({ type: "success", text: data.message || "AWB generated successfully." });
       }
     } catch {
-      setSrNotice({ type: "error", text: "Unable to assign AWB right now." });
+      setSrNotice({ type: "error", text: "Unable to generate AWB right now." });
+    } finally {
+      setSrBusy(null);
+    }
+  };
+
+  const handleSchedulePickup = async () => {
+    if (!order || srBusy) return;
+    setSrBusy("pickup");
+    setSrNotice(null);
+    try {
+      const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/pickup`), {
+        method: "POST",
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setSrNotice({ type: "error", text: data.message || "Failed to schedule courier pickup." });
+      } else {
+        if (data.order) applyShiprocketUpdate(data.order);
+        setSrPickupDone(true);
+        const detail = data.pickupScheduledDate
+          ? ` Scheduled for ${data.pickupScheduledDate}.`
+          : "";
+        setSrNotice({
+          type: "success",
+          text: `${data.message || "Courier pickup scheduled successfully."}${detail}`,
+        });
+      }
+    } catch {
+      setSrNotice({ type: "error", text: "Unable to schedule courier pickup right now." });
     } finally {
       setSrBusy(null);
     }
@@ -732,25 +877,94 @@ function OrderDetailsInner() {
                     AWB / Tracking No.
                   </p>
                   <p className="lining-nums m-0 mt-1 font-mono text-[13px] font-semibold text-[#B20947]">
-                    {order.trackingNumber || "Not assigned yet"}
+                    {hasValidAwb ? order.trackingNumber : "Not assigned yet"}
                   </p>
                 </div>
               </div>
 
+              {!hasValidAwb && order.shiprocketShipmentId && order.status !== "Cancelled" && (
+                <div className="rounded-sm border border-[#E8CFD2] bg-white/80 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="m-0 text-[11px] font-semibold uppercase tracking-[0.12em] text-black/60">
+                      Select Courier Partner &amp; Generate AWB
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleLoadCouriers}
+                      disabled={srBusy !== null}
+                      className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#B20947] hover:underline disabled:opacity-50"
+                    >
+                      {srBusy === "couriers" ? "Loading Couriers..." : "Refresh Couriers"}
+                    </button>
+                  </div>
+
+                  {srCouriers.length > 0 ? (
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                      <select
+                        value={srSelectedCourierId}
+                        onChange={(e) => setSrSelectedCourierId(e.target.value)}
+                        className={`${inputCls} flex-1 !py-2 text-[13px]`}
+                      >
+                        {srCouriers.map((c) => (
+                          <option key={c.courierId} value={String(c.courierId)}>
+                            {c.courierName} · ₹{c.rate.toFixed(0)}
+                            {c.estimatedDeliveryDays ? ` · ~${c.estimatedDeliveryDays}d` : ""}
+                            {c.recommended ? " (Recommended)" : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleAssignAwb}
+                        disabled={srBusy !== null}
+                        className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-sm bg-[#B20947] px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
+                      >
+                        <Truck size={14} />
+                        {srBusy === "awb" ? "Generating AWB..." : "Generate AWB"}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleLoadCouriers}
+                        disabled={srBusy !== null}
+                        className={`${outlineBtn} !py-2 text-[12px]`}
+                      >
+                        {srBusy === "couriers" ? "Fetching Couriers..." : "Load Available Couriers"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleAssignAwb}
+                        disabled={srBusy !== null}
+                        className="inline-flex items-center gap-1.5 rounded-sm bg-[#B20947] px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
+                      >
+                        <Truck size={14} />
+                        {srBusy === "awb" ? "Generating AWB..." : "Auto-Assign & Generate AWB"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2.5">
-                {!order.trackingNumber && order.shiprocketShipmentId && (
+                {hasValidAwb && order.shiprocketShipmentId && order.status !== "Cancelled" && order.status !== "Delivered" && (
                   <button
                     type="button"
-                    onClick={handleAssignAwb}
+                    onClick={handleSchedulePickup}
                     disabled={srBusy !== null}
                     className="inline-flex items-center gap-1.5 rounded-sm bg-[#B20947] px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
                   >
-                    <Truck size={14} />
-                    {srBusy === "awb" ? "Assigning AWB..." : "Assign Courier & AWB"}
+                    <Calendar size={14} />
+                    {srBusy === "pickup"
+                      ? "Scheduling Pickup..."
+                      : srPickupDone
+                        ? "Pickup Scheduled"
+                        : "Schedule Pickup"}
                   </button>
                 )}
 
-                {order.shiprocketShipmentId && (
+                {hasValidAwb && order.shiprocketShipmentId && (
                   <button
                     type="button"
                     onClick={handleDownloadLabel}
@@ -762,7 +976,7 @@ function OrderDetailsInner() {
                   </button>
                 )}
 
-                {(order.trackingUrl || order.trackingNumber) && (
+                {hasValidAwb && (order.trackingUrl || order.trackingNumber) && (
                   <a
                     href={
                       order.trackingUrl ||
