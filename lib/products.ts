@@ -33,6 +33,11 @@ export type ProductVariant = {
   isActive?: boolean;
 };
 
+export type ProductSpecification = {
+  name: string;
+  value: string;
+};
+
 export type Product = {
   id: string;
   name: string;
@@ -58,6 +63,7 @@ export type Product = {
   craft: string;
   care: string;
   fit: string;
+  specifications?: ProductSpecification[];
   reviews: ProductReview[];
 };
 

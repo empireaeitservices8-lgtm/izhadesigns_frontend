@@ -30,12 +30,20 @@ const PRICES = [
 ];
 const DISCOUNTS = [10, 20, 30, 40, 50];
 const SORTS = [
+  { id: "new", label: "Newest First" },
   { id: "popularity", label: "Popularity" },
   { id: "low", label: "Price: Low To High" },
   { id: "high", label: "Price: High To Low" },
-  { id: "new", label: "New Arrivals" },
   { id: "discount", label: "Discount: High to Low" },
 ];
+
+const getAddedTime = (p: { createdAt?: string; id: string }): number => {
+  const fromDate = p.createdAt ? Date.parse(p.createdAt) : NaN;
+  if (Number.isFinite(fromDate)) return fromDate;
+  const match = /^p_?(\d{10,})$/.exec(String(p.id));
+  if (match) return Number(match[1]);
+  return 0;
+};
 
 type Filters = {
   categories: string[];
@@ -452,7 +460,7 @@ export default function CollectionCatalog({
   showCategoryFilter?: boolean;
 }) {
   const [filters, setFilters] = useState<Filters>(EMPTY);
-  const [sort, setSort] = useState("popularity");
+  const [sort, setSort] = useState("new");
   const [drawer, setDrawer] = useState(false);
 
   const [wish, setWish] = useStored<WishItem[]>(KEYS.wish, []);
@@ -475,7 +483,7 @@ export default function CollectionCatalog({
   });
 
   useEffect(() => {
-    fetch(apiUrl("/products"))
+    fetch(apiUrl("/products"), { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.products)) {
@@ -640,10 +648,10 @@ export default function CollectionCatalog({
     const sorted = [...list];
     if (sort === "low") sorted.sort((a, b) => a.price - b.price);
     else if (sort === "high") sorted.sort((a, b) => b.price - a.price);
-    else if (sort === "new")
-      sorted.sort((a, b) => Number(isProductNew(b, newTagDuration)) - Number(isProductNew(a, newTagDuration)));
     else if (sort === "discount") sorted.sort((a, b) => off(b) - off(a));
-    else sorted.sort((a, b) => b.popularity - a.popularity);
+    else if (sort === "popularity")
+      sorted.sort((a, b) => b.popularity - a.popularity || getAddedTime(b) - getAddedTime(a));
+    else sorted.sort((a, b) => getAddedTime(b) - getAddedTime(a));
     return sorted;
   }, [activeProducts, filters, sort, newTagDuration]);
 

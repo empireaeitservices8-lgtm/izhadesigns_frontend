@@ -25,7 +25,16 @@ type Product = {
   sizes: string[]; // used by the Size filter, not shown on the card
   image: string;
   addedDays: number;
+  createdAt?: string;
   popularity: number;
+};
+
+const getAddedTime = (p: { createdAt?: string; id: string }): number => {
+  const fromDate = p.createdAt ? Date.parse(p.createdAt) : NaN;
+  if (Number.isFinite(fromDate)) return fromDate;
+  const match = /^p_?(\d{10,})$/.exec(String(p.id));
+  if (match) return Number(match[1]);
+  return 0;
 };
 
 const NEW_BADGE_DAYS = 14;
@@ -392,7 +401,7 @@ export default function NewArrivalsPage() {
   const [newTagDuration] = useStored<number>(KEYS.newTagDurationDays, 30);
 
   useEffect(() => {
-    fetch(apiUrl("/products"))
+    fetch(apiUrl("/products"), { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.products) && data.products.length > 0) {
@@ -495,6 +504,7 @@ export default function NewArrivalsPage() {
         sizes: cp.sizes,
         image: cp.image,
         addedDays: days,
+        createdAt: cp.createdAt,
         popularity: cp.popularity || 80,
       };
     });
@@ -515,8 +525,9 @@ export default function NewArrivalsPage() {
     if (sort === "low") sorted.sort((a, b) => a.price - b.price);
     else if (sort === "high") sorted.sort((a, b) => b.price - a.price);
     else if (sort === "discount") sorted.sort((a, b) => off(b) - off(a));
-    else if (sort === "popularity") sorted.sort((a, b) => b.popularity - a.popularity);
-    else sorted.sort((a, b) => a.addedDays - b.addedDays);
+    else if (sort === "popularity")
+      sorted.sort((a, b) => b.popularity - a.popularity || getAddedTime(b) - getAddedTime(a));
+    else sorted.sort((a, b) => getAddedTime(b) - getAddedTime(a) || a.addedDays - b.addedDays);
     return sorted;
   }, [catalogProducts, filters, sort]);
 

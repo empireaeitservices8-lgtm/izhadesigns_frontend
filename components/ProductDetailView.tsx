@@ -167,6 +167,12 @@ export default function ProductDetailView({
         ? apiProduct.hasSizeStock
         : localProduct?.hasSizeStock;
     const reviews = (apiProduct as any)?.reviews || (localProduct as any)?.reviews || [];
+    const specifications =
+      apiProduct && Array.isArray((apiProduct as any)?.specifications)
+        ? (apiProduct as any).specifications
+        : Array.isArray((localProduct as any)?.specifications)
+          ? (localProduct as any).specifications
+          : [];
     return {
       ...base,
       sizes,
@@ -175,6 +181,7 @@ export default function ProductDetailView({
       variants,
       hasSizeStock,
       sizeChart,
+      specifications,
       reviews,
     };
   }, [apiProduct, localProduct]);
@@ -791,9 +798,11 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
           </div>
 
           {/* Description */}
-          <p className="mt-5 text-[15px] leading-relaxed text-[#332B2B]/90">
-            {product.description}
-          </p>
+          {product.description && product.description.trim() && (
+            <p className="mt-5 whitespace-pre-line text-[15px] leading-relaxed text-[#332B2B]/90">
+              {product.description}
+            </p>
+          )}
 
           {/* Color & stock */}
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px]">
@@ -1066,22 +1075,54 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
             </h2>
 
             <dl className="mt-4 divide-y divide-[#E8CFD2] text-[14px]">
-              <div className="grid grid-cols-[110px_1fr] gap-3 py-2.5">
-                <dt className="font-medium text-[#6f6565]">Fabric</dt>
-                <dd className="text-[#332B2B]">{product.fabric}</dd>
-              </div>
-              {/* <div className="grid grid-cols-[110px_1fr] gap-3 py-2.5">
-                <dt className="font-medium text-[#6f6565]">Craft</dt>
-                <dd className="text-[#332B2B]">{product.craft}</dd>
-              </div> */}
-              <div className="grid grid-cols-[110px_1fr] gap-3 py-2.5">
-                <dt className="font-medium text-[#6f6565]">Fit</dt>
-                <dd className="text-[#332B2B]">{product.fit}</dd>
-              </div>
-              {/* <div className="grid grid-cols-[110px_1fr] gap-3 py-2.5">
-                <dt className="font-medium text-[#6f6565]">Wash Care</dt>
-                <dd className="text-[#332B2B]">{product.care}</dd>
-              </div> */}
+              {(() => {
+                const customSpecs = Array.isArray(product.specifications)
+                  ? product.specifications
+                      .filter(
+                        (s) =>
+                          s &&
+                          typeof s.name === "string" &&
+                          typeof s.value === "string" &&
+                          s.name.trim().length > 0 &&
+                          s.value.trim().length > 0
+                      )
+                      .map((s) => ({ label: s.name.trim(), value: s.value.trim() }))
+                  : [];
+
+                const customLabelSet = new Set(customSpecs.map((s) => s.label.toLowerCase()));
+
+                const baseRows = [
+                  { label: "Colour", value: colorLabel },
+                  ...customSpecs,
+                  { label: "Fabric", value: product.fabric },
+                  { label: "Craft", value: product.craft },
+                  { label: "Fit", value: product.fit },
+                  { label: "Wash Care", value: product.care },
+                ];
+
+                const seen = new Set<string>();
+                const finalRows: { label: string; value: string }[] = [];
+
+                for (const row of baseRows) {
+                  if (typeof row.value !== "string" || !row.value.trim()) continue;
+                  const key = row.label.toLowerCase();
+                  const isCustom = customSpecs.includes(row as any);
+                  if (!isCustom && customLabelSet.has(key)) continue;
+                  if (!isCustom && seen.has(key)) continue;
+                  seen.add(key);
+                  finalRows.push({ label: row.label, value: row.value.trim() });
+                }
+
+                return finalRows.map((row, idx) => (
+                  <div
+                    key={`${row.label}-${idx}`}
+                    className="grid grid-cols-[120px_1fr] gap-3 py-2.5 sm:grid-cols-[140px_1fr]"
+                  >
+                    <dt className="font-medium text-[#6f6565]">{row.label}</dt>
+                    <dd className="text-[#332B2B]">{row.value}</dd>
+                  </div>
+                ));
+              })()}
             </dl>
 
             <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-[#E8CFD2] pt-4 text-[13px] text-[#6f6565] sm:grid-cols-2">

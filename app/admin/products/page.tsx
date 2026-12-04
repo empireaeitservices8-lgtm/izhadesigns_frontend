@@ -13,6 +13,7 @@ import {
   isProductNew,
   type CategoryName,
   type CategorySlug,
+  type ProductSpecification,
 } from "@/lib/products";
 import {
   ALL_CLOTH_SIZES,
@@ -92,6 +93,33 @@ const CATEGORY_OPTIONS: { name: CategoryName; slug: CategorySlug }[] = [
   { name: "Maternity Wear", slug: "maternity-wear" },
 ];
 
+type FormSpecificationRow = ProductSpecification & {
+  isDefault?: boolean;
+};
+
+const DEFAULT_SPECIFICATION_PRESETS: ReadonlyArray<{ name: string; placeholder: string }> = [
+  { name: "Pattern", placeholder: "e.g. Floral Print" },
+  { name: "Sleeves", placeholder: "e.g. 3/4 Gathered Sleeves" },
+  { name: "Silhouette", placeholder: "e.g. Gathered Flared Style" },
+  { name: "Length", placeholder: "e.g. 47 inches" },
+  { name: "Lining", placeholder: "e.g. Included" },
+  { name: "Feeding Access", placeholder: "e.g. Concealed Zip Opening" },
+  { name: "Neckline", placeholder: "e.g. Round Neck" },
+  { name: "Occasion", placeholder: "e.g. Casual / Festive / Everyday" },
+];
+
+const DEFAULT_SPEC_PLACEHOLDER_MAP: Record<string, string> = Object.fromEntries(
+  DEFAULT_SPECIFICATION_PRESETS.map((p) => [p.name.toLowerCase(), p.placeholder])
+);
+
+function buildDefaultSpecificationRows(): FormSpecificationRow[] {
+  return DEFAULT_SPECIFICATION_PRESETS.map((preset) => ({
+    name: preset.name,
+    value: "",
+    isDefault: true,
+  }));
+}
+
 type ProductFormState = {
   id?: string;
   name: string;
@@ -112,6 +140,7 @@ type ProductFormState = {
   craft: string;
   fit: string;
   care: string;
+  specifications: FormSpecificationRow[];
   isNew: boolean;
   newDays: string;
 };
@@ -144,6 +173,7 @@ const EMPTY_FORM: ProductFormState = {
   craft: "Handcrafted embroidery & fine finishing",
   fit: "Comfort straight fit",
   care: "Gentle cold hand wash",
+  specifications: buildDefaultSpecificationRows(),
   isNew: true,
   newDays: "30",
 };
@@ -284,6 +314,11 @@ export default function AdminProductsPage() {
               craft: p.craft,
               fit: p.fit,
               care: p.care,
+              specifications: Array.isArray(p.specifications)
+                ? p.specifications
+                    .filter((s: any) => s && typeof s.name === "string" && typeof s.value === "string")
+                    .map((s: any) => ({ name: s.name, value: s.value }))
+                : [],
               reviews: [],
             }));
           setProducts((current) => {
@@ -382,6 +417,7 @@ export default function AdminProductsPage() {
     setForm({
       ...EMPTY_FORM,
       sizeStock: { ...DEFAULT_NEW_SIZE_STOCK },
+      specifications: buildDefaultSpecificationRows(),
       hasSizeStock: true,
       legacyStock: undefined,
       newDays: String(newTagDuration || 30),
@@ -427,11 +463,19 @@ export default function AdminProductsPage() {
       soldOutSizes: [...(p.soldOutSizes ?? [])],
       sizeChart: [...((p as unknown as { sizeChart?: SizeChartRow[] }).sizeChart ?? [])],
       images: pImages.slice(0, 5),
-      description: p.description,
-      fabric: p.fabric,
-      craft: p.craft,
-      fit: p.fit,
-      care: p.care,
+      description: p.description || "",
+      fabric: p.fabric || "",
+      craft: p.craft || "",
+      fit: p.fit || "",
+      care: p.care || "",
+      specifications:
+        Array.isArray(p.specifications) && p.specifications.length > 0
+          ? p.specifications.map((s) => ({
+              name: s.name || "",
+              value: s.value || "",
+              isDefault: Boolean(DEFAULT_SPEC_PLACEHOLDER_MAP[(s.name || "").trim().toLowerCase()]),
+            }))
+          : buildDefaultSpecificationRows(),
       isNew: Boolean(p.isNew),
       newDays: String(p.newDays || newTagDuration || 30),
     });
@@ -678,6 +722,32 @@ export default function AdminProductsPage() {
     };
   }, [form.id, form.hasSizeStock, form.legacyStock, form.stock, form.sizes, form.sizeStock]);
 
+  const addSpecification = () => {
+    setForm((f) => ({
+      ...f,
+      specifications: [...f.specifications, { name: "", value: "", isDefault: false }],
+    }));
+  };
+
+  const updateSpecification = (index: number, field: "name" | "value", value: string) => {
+    setForm((f) => ({
+      ...f,
+      specifications: f.specifications.map((spec, i) => {
+        if (i !== index) return spec;
+        // If admin edits a default row's name, treat it as a custom row
+        const isDefault = field === "name" ? false : spec.isDefault;
+        return { ...spec, [field]: value, isDefault };
+      }),
+    }));
+  };
+
+  const removeSpecification = (index: number) => {
+    setForm((f) => ({
+      ...f,
+      specifications: f.specifications.filter((_, i) => i !== index),
+    }));
+  };
+
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     const price = Number(form.price);
@@ -716,6 +786,34 @@ export default function AdminProductsPage() {
     }
 
     if (form.images.length === 0) return setFormError("Please upload at least 1 cloth image (you can upload 4 or 5 images).");
+
+    const cleanedSpecifications: ProductSpecification[] = [];
+    const seenSpecNames = new Set<string>();
+    for (let i = 0; i < form.specifications.length; i++) {
+      const row = form.specifications[i];
+      const specName = row.name.trim();
+      const specValue = row.value.trim();
+
+      // Empty optional predefined rows or completely blank rows are not saved
+      if ((!specName && !specValue) || (row.isDefault && !specValue)) {
+        continue;
+      }
+
+      if (!specName || !specValue) {
+        return setFormError(
+          `Specification row ${i + 1} must have both a Specification Name and a Specification Value (or remove it).`
+        );
+      }
+
+      const normKey = specName.toLowerCase();
+      if (seenSpecNames.has(normKey)) {
+        return setFormError(
+          `Duplicate specification name "${specName}". Please use unique names or remove the duplicate row.`
+        );
+      }
+      seenSpecNames.add(normKey);
+      cleanedSpecifications.push({ name: specName, value: specValue });
+    }
 
     const catSlug =
       CATEGORY_OPTIONS.find((c) => c.name === form.category)?.slug ?? "kurtas";
@@ -758,6 +856,7 @@ export default function AdminProductsPage() {
           craft: form.craft.trim(),
           fit: form.fit.trim(),
           care: form.care.trim(),
+          specifications: cleanedSpecifications,
           isNew: form.isNew,
           newDays: durationDays,
         };
@@ -828,6 +927,7 @@ export default function AdminProductsPage() {
           craft: form.craft.trim() || "Hand-finished detailing",
           fit: form.fit.trim() || "Comfort fit",
           care: form.care.trim() || "Gentle cold wash",
+          specifications: cleanedSpecifications,
           reviews: [],
         };
 
@@ -1919,11 +2019,11 @@ export default function AdminProductsPage() {
                     Product Description
                   </span>
                   <textarea
-                    rows={2}
+                    rows={3}
                     className={inputCls}
                     value={form.description}
                     onChange={(e) => setForm({ ...form, description: e.target.value })}
-                    placeholder="Describe the embroidery, silhouette, and occasion..."
+                    placeholder="Write a brief introduction for this piece (e.g., collection story, prints, and feel)..."
                   />
                 </label>
 
@@ -1933,6 +2033,7 @@ export default function AdminProductsPage() {
                     className={inputCls}
                     value={form.fabric}
                     onChange={(e) => setForm({ ...form, fabric: e.target.value })}
+                    placeholder="e.g. 100% Pure Cotton"
                   />
                 </label>
 
@@ -1942,8 +2043,137 @@ export default function AdminProductsPage() {
                     className={inputCls}
                     value={form.fit}
                     onChange={(e) => setForm({ ...form, fit: e.target.value })}
+                    placeholder="e.g. Comfort straight fit"
                   />
                 </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[13px] font-medium text-[#332B2B]">Craft</span>
+                  <input
+                    className={inputCls}
+                    value={form.craft}
+                    onChange={(e) => setForm({ ...form, craft: e.target.value })}
+                    placeholder="e.g. Handcrafted embroidery & fine finishing"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[13px] font-medium text-[#332B2B]">Care</span>
+                  <input
+                    className={inputCls}
+                    value={form.care}
+                    onChange={(e) => setForm({ ...form, care: e.target.value })}
+                    placeholder="e.g. Gentle cold hand wash"
+                  />
+                </label>
+
+                {/* Dynamic Product Specifications */}
+                <div className="min-w-0 rounded-xl border border-[#DFCBB3] bg-[#FAF1E4] p-3.5 sm:col-span-2 sm:p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="m-0 text-[13px] font-semibold text-[#332B2B]">
+                        Product Specifications
+                        {form.specifications.filter((s) => s.name.trim() && s.value.trim()).length > 0 && (
+                          <span className="ml-1.5 rounded-full border border-[#E8B8C5] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#B20947]">
+                            {form.specifications.filter((s) => s.name.trim() && s.value.trim()).length} filled
+                          </span>
+                        )}
+                      </p>
+                      <p className="mb-0 mt-0.5 text-[12px] text-[#6f6565]">
+                        Fill in applicable clothing details below, remove any optional rows you do not need, or add custom specifications. Empty optional rows will not be saved.
+                      </p>
+                    </div>
+                  </div>
+
+                  {form.specifications.length === 0 ? (
+                    <div className="mt-3 rounded-lg border border-dashed border-[#DFCBB3] bg-[#FFFBF5] px-3.5 py-3 text-[12px] text-[#6f6565]">
+                      No specification rows yet. Click &ldquo;+ Add Specification&rdquo; below to add clothing details.
+                    </div>
+                  ) : (
+                    <div className="mt-3 space-y-2.5">
+                      <div className="hidden sm:grid sm:grid-cols-[1fr_1fr_auto] sm:gap-2.5 px-1 text-[11px] font-medium uppercase tracking-[0.08em] text-[#6f6565]">
+                        <span>Specification Name</span>
+                        <span>Specification Value</span>
+                        <span className="w-9" />
+                      </div>
+                      {form.specifications.map((spec, idx) => {
+                        const valPlaceholder =
+                          DEFAULT_SPEC_PLACEHOLDER_MAP[spec.name.trim().toLowerCase()] ||
+                          "e.g. Included, Zari Work";
+                        return (
+                          <div
+                            key={idx}
+                            className="grid grid-cols-1 gap-2 rounded-lg border border-[#E8CFD2] bg-[#FFFBF5] p-2.5 sm:grid-cols-[1fr_1fr_auto] sm:items-center sm:gap-2.5 sm:border-0 sm:bg-transparent sm:p-0"
+                          >
+                            <div>
+                              <span className="mb-1 block text-[11px] font-medium text-[#6f6565] sm:hidden">
+                                Specification Name
+                              </span>
+                              <input
+                                className={inputCls}
+                                value={spec.name}
+                                onChange={(e) => updateSpecification(idx, "name", e.target.value)}
+                                placeholder="e.g. Dupatta, Embroidery"
+                                aria-label={`Specification ${idx + 1} name`}
+                              />
+                            </div>
+                            <div>
+                              <span className="mb-1 block text-[11px] font-medium text-[#6f6565] sm:hidden">
+                                Specification Value
+                              </span>
+                              <input
+                                className={inputCls}
+                                value={spec.value}
+                                onChange={(e) => updateSpecification(idx, "value", e.target.value)}
+                                placeholder={valPlaceholder}
+                                aria-label={`Specification ${idx + 1} value`}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeSpecification(idx)}
+                              aria-label={`Remove ${spec.name || `specification ${idx + 1}`}`}
+                              title="Remove specification"
+                              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-[#F9E3E9] bg-[#FFF5F7] px-3 text-[12px] font-medium text-[#B20947] transition-colors hover:bg-[#F9E3E9] sm:h-10 sm:w-10 sm:px-0"
+                            >
+                              <Trash2 size={14} />
+                              <span className="sm:hidden">Remove</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#DFCBB3]/70 pt-3">
+                    <button
+                      type="button"
+                      onClick={addSpecification}
+                      className={`${outlineBtn} inline-flex w-full items-center justify-center gap-1.5 !px-3.5 !py-2 text-[12px] sm:w-auto`}
+                    >
+                      <Plus size={14} /> Add Specification
+                    </button>
+                    {form.specifications.length < DEFAULT_SPECIFICATION_PRESETS.length && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((f) => {
+                            const existingNames = new Set(
+                              f.specifications.map((s) => s.name.trim().toLowerCase())
+                            );
+                            const missing = buildDefaultSpecificationRows().filter(
+                              (d) => !existingNames.has(d.name.toLowerCase())
+                            );
+                            return { ...f, specifications: [...f.specifications, ...missing] };
+                          })
+                        }
+                        className="text-[11px] font-medium text-[#8F3057] underline underline-offset-4 hover:text-[#B20947]"
+                      >
+                        Restore default fields
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:flex-wrap sm:justify-end">
