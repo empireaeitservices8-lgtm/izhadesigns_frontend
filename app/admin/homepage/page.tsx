@@ -157,6 +157,7 @@ export default function AdminHomepagePage() {
       const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        "x-admin-request": "true",
       };
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
@@ -388,7 +389,7 @@ export default function AdminHomepagePage() {
         if (d?.success && val && val.length > 0) setSlides(val);
       })
       .catch(() => {});
-    fetch(apiUrl("/content/categories"))
+    fetch(apiUrl("/content/categories"), { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => {
         const val = Array.isArray(d?.data) ? d.data : Array.isArray(d?.value) ? d.value : null;
@@ -419,6 +420,7 @@ export default function AdminHomepagePage() {
     const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
+      "x-admin-request": "true",
     };
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
@@ -656,7 +658,7 @@ export default function AdminHomepagePage() {
                       src={cat.image}
                       alt={cat.name}
                       fill
-                      unoptimized={cat.image.startsWith("data:")}
+                      unoptimized={cat.image.startsWith("data:") || cat.image.startsWith("http")}
                       sizes="80px"
                       className="object-cover"
                     />

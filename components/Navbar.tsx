@@ -7,6 +7,8 @@ import { useRouter } from "next/navigation";
 import { Heart, Menu, Search, ShoppingBag, Truck, User, X } from "lucide-react";
 import { KEYS, useStored, type CartItem, type WishItem } from "@/lib/izha-store";
 import { DEFAULT_OFFER_SETTINGS, type Coupon, type OfferSettings } from "@/lib/demo-store";
+import { CATEGORIES, type Category } from "@/lib/categories";
+import { apiUrl } from "@/lib/api-config";
 import { trackEvent } from "@/lib/visit-tracker";
 
 /* How long each sentence stays before the next one starts sliding in */
@@ -32,28 +34,21 @@ const OFFERS = [
 ];
 
 /* Menu order: Home, New Arrivals, Shop All, Collection (image cards on laptop hover and in the mobile menu).
-   Put the photos in public/images/collections/ or change the paths below. */
-type NavChild = { label: string; href: string; image?: string };
+   Collection items and images are dynamically synchronized with the shared admin categories database source. */
+type NavChild = { id: string; label: string; href: string; image?: string; objectPosition?: string };
 type NavLink = {
   label: string;
   href: string;
   children?: NavChild[];
 };
 
-const NAV_LINKS: NavLink[] = [
+const BASE_NAV_LINKS: NavLink[] = [
   { label: "Home", href: "/" },
   { label: "New Arrivals", href: "/new-arrivals" },
   { label: "Shop All", href: "/shop" },
   {
     label: "Collection",
     href: "/collections",
-    children: [
-      { label: "Dresses", href: "/collections/dresses", image: "/images/dress.jpg" },
-      { label: "Kurtas", href: "/collections/kurtas", image: "/images/kurtas1.jpg" },
-      { label: "Kurta Sets", href: "/collections/kurta-sets", image: "/images/kurtasset.jpg" },
-      { label: "Tops", href: "/collections/tops", image: "/images/tops.jpg" },
-      { label: "Maternity Wear", href: "/collections/maternity-wear", image: "/images/maternity-wear.jpg" },
-    ],
   },
   { label: "Track Order", href: "/track-order" },
 ];
@@ -93,17 +88,72 @@ export default function Navbar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
-  // Cart and wishlist counts come straight from the browser storage
+  // Cart, wishlist, and shared category data come from browser storage + live API
   const [cart] = useStored<CartItem[]>(KEYS.cart, []);
   const [wish] = useStored<WishItem[]>(KEYS.wish, []);
   const [offers, setOffers] = useStored<OfferSettings>(KEYS.offers, DEFAULT_OFFER_SETTINGS);
   const [coupons, setCoupons] = useStored<Coupon[]>(KEYS.coupons, []);
+  const [storedCategories, setStoredCategories] = useStored<Category[]>(KEYS.categories, CATEGORIES);
   const cartCount = mounted ? cart.reduce((n, i) => n + i.qty, 0) : 0;
   const wishlistCount = mounted ? wish.length : 0;
 
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    const loadCategories = () => {
+      fetch(apiUrl("/content/categories"), { cache: "no-store" })
+        .then((res) => res.json())
+        .then((data) => {
+          const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.value) ? data.value : null;
+          if (data?.success && list && list.length > 0) {
+            setStoredCategories(list);
+          }
+        })
+        .catch(() => {});
+    };
+
+    loadCategories();
+
+    const handleSync = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (!detail || detail === "categories" || detail === KEYS.categories) {
+        loadCategories();
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === KEYS.categories) {
+        loadCategories();
+      }
+    };
+
+    window.addEventListener("izha-store-sync", handleSync);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("izha-store-sync", handleSync);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [setStoredCategories]);
+
+  const navLinks = useMemo<NavLink[]>(() => {
+    const activeCategories =
+      mounted && Array.isArray(storedCategories) && storedCategories.length > 0
+        ? storedCategories
+        : CATEGORIES;
+
+    const collectionChildren: NavChild[] = activeCategories.map((cat) => ({
+      id: cat.id,
+      label: cat.name,
+      href: cat.href,
+      image: cat.image,
+      objectPosition: cat.objectPosition,
+    }));
+
+    return BASE_NAV_LINKS.map((link) =>
+      link.label === "Collection" ? { ...link, children: collectionChildren } : link
+    );
+  }, [mounted, storedCategories]);
 
   useEffect(() => {
     try {
@@ -271,7 +321,7 @@ export default function Navbar() {
               </button>
 
               <nav className="hidden h-full items-center gap-8 lg:flex">
-                {NAV_LINKS.map((link) => (
+                {navLinks.map((link) => (
                   /* h-full so the hover area touches the panel (no gap that closes it) */
                   <div
                     key={link.label}
@@ -298,7 +348,7 @@ export default function Navbar() {
                         <div className="mx-auto max-w-[1100px] px-8 py-8">
                           <ul className="grid grid-cols-5 gap-5">
                             {link.children.map((child) => (
-                              <li key={child.href}>
+                              <li key={child.id}>
                                 <Link
                                   href={child.href}
                                   onClick={() => setMegaDismissed(true)}
@@ -312,6 +362,8 @@ export default function Navbar() {
                                         fill
                                         sizes="200px"
                                         quality={80}
+                                        unoptimized={child.image.startsWith("data:") || child.image.startsWith("http")}
+                                        style={{ objectPosition: child.objectPosition ?? "center top" }}
                                         className="object-cover transition-transform duration-500 group-hover/card:scale-105"
                                       />
                                     )}
@@ -435,7 +487,7 @@ export default function Navbar() {
           </div>
 
           <nav className="flex-1 overflow-y-auto overscroll-contain px-6 py-6">
-            {NAV_LINKS.map((link) => (
+            {navLinks.map((link) => (
               <div key={link.label} className="border-b border-[#382B2B]/10 py-3">
                 <Link
                   href={link.href}
@@ -449,7 +501,7 @@ export default function Navbar() {
                 {link.children && (
                   <ul className="mt-3 grid grid-cols-2 gap-3 pb-2">
                     {link.children.map((child) => (
-                      <li key={child.href}>
+                      <li key={child.id}>
                         <Link
                           href={child.href}
                           onClick={() => setMenuOpen(false)}
@@ -463,6 +515,8 @@ export default function Navbar() {
                                 fill
                                 sizes="150px"
                                 quality={75}
+                                unoptimized={child.image.startsWith("data:") || child.image.startsWith("http")}
+                                style={{ objectPosition: child.objectPosition ?? "center top" }}
                                 className="object-cover"
                               />
                             )}

@@ -27,7 +27,7 @@ export default function ShopByCategory({ categories: propCategories }: Props) {
 
   useEffect(() => {
     const loadCategories = () => {
-      fetch(apiUrl("/content/categories"))
+      fetch(apiUrl("/content/categories"), { cache: "no-store" })
         .then((res) => res.json())
         .then((data) => {
           const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.value) ? data.value : null;
@@ -39,8 +39,25 @@ export default function ShopByCategory({ categories: propCategories }: Props) {
     };
 
     loadCategories();
-    window.addEventListener("izha-store-sync", loadCategories);
-    return () => window.removeEventListener("izha-store-sync", loadCategories);
+
+    const handleSync = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (!detail || detail === "categories" || detail === KEYS.categories) {
+        loadCategories();
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === KEYS.categories) {
+        loadCategories();
+      }
+    };
+
+    window.addEventListener("izha-store-sync", handleSync);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("izha-store-sync", handleSync);
+      window.removeEventListener("storage", handleStorage);
+    };
   }, [setStoredCategories]);
 
   const categories =
@@ -133,7 +150,7 @@ export default function ShopByCategory({ categories: propCategories }: Props) {
                       alt={cat.name}
                       fill
                       priority={i < 5}
-                      unoptimized={cat.image.startsWith("data:")}
+                      unoptimized={cat.image.startsWith("data:") || cat.image.startsWith("http")}
                       draggable={false}
                       sizes="(min-width: 1024px) 18vw, (min-width: 640px) 28vw, 44vw"
                       className="object-cover transition-transform duration-700 ease-out group-hover:scale-105"
