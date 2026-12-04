@@ -13,7 +13,7 @@ import {
   type WishItem,
 } from "@/lib/izha-store";
 import { DEFAULT_ADMIN_PRODUCTS, DEFAULT_OFFER_SETTINGS, type AdminProduct, type OfferSettings } from "@/lib/demo-store";
-import { PRODUCTS, getStoredProducts } from "@/lib/products";
+import { PRODUCTS, getProductSizeStock, getStoredProducts, type Product } from "@/lib/products";
 import { CatalogProductCard } from "@/components/CollectionCatalog";
 import { WhatsAppSvg } from "@/components/WhatsAppFloat";
 import AlertBox from "@/components/izha/AlertBox";
@@ -36,7 +36,7 @@ export default function CartPage() {
   const [wish, setWish] = useStored<WishItem[]>(KEYS.wish, []);
   const [adminProducts, setAdminProducts] = useStored<AdminProduct[]>(KEYS.adminProducts, []);
   const [offers, setOffers] = useStored<OfferSettings>(KEYS.offers, DEFAULT_OFFER_SETTINGS);
-  const [liveStockMap, setLiveStockMap] = useState<Record<string, number>>({});
+  const [liveProductStockMap, setLiveProductStockMap] = useState<Record<string, Partial<Product>>>({});
   const [liveProductMap, setLiveProductMap] = useState<Record<string, { image?: string; name?: string; price?: number }>>(() => {
     if (typeof window === "undefined") return {};
     try {
@@ -56,16 +56,23 @@ export default function CartPage() {
   const [stockAlert, setStockAlert] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch(apiUrl("/products"))
+    fetch(apiUrl("/products"), { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.products)) {
           const deleted = new Set(readDeletedProducts());
-          const map: Record<string, number> = {};
+          const stockMap: Record<string, Partial<Product>> = {};
           const pMap: Record<string, { image?: string; name?: string; price?: number }> = {};
           const valid: AdminProduct[] = [];
           for (const p of data.products) {
-            map[p.id] = p.stock !== undefined && p.stock !== null ? Number(p.stock) : 15;
+            stockMap[p.id] = {
+              stock: p.stock !== undefined && p.stock !== null ? Number(p.stock) : 15,
+              sizes: p.sizes || [],
+              soldOutSizes: p.soldOutSizes || [],
+              sizeStock: p.sizeStock || {},
+              variants: Array.isArray(p.variants) ? p.variants : [],
+              hasSizeStock: Boolean(p.hasSizeStock),
+            };
             pMap[p.id] = { image: p.image, name: p.name, price: p.price };
             if (!deleted.has(p.id) && !deleted.has(p.name) && !/^p\d{1,2}$/.test(String(p.id))) {
               valid.push({
@@ -79,6 +86,9 @@ export default function CartPage() {
                 color: p.color || "Dusty Rose",
                 sizes: p.sizes || [],
                 soldOutSizes: p.soldOutSizes || [],
+                sizeStock: p.sizeStock || {},
+                variants: Array.isArray(p.variants) ? p.variants : [],
+                hasSizeStock: Boolean(p.hasSizeStock),
                 soldCount: p.soldCount || 0,
                 image: p.image,
                 gallery: p.gallery || [p.image],
@@ -95,14 +105,14 @@ export default function CartPage() {
               });
             }
           }
-          setLiveStockMap(map);
+          setLiveProductStockMap(stockMap);
           setLiveProductMap(pMap);
           if (valid.length > 0) {
             setAdminProducts(valid);
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     fetch(apiUrl("/content/offers"))
       .then((res) => res.json())
@@ -111,22 +121,23 @@ export default function CartPage() {
           setOffers((prev) => ({ ...prev, ...data.data }));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [setOffers]);
 
-  const getStock = (id: string): number => {
-    if (liveStockMap[id] !== undefined) return liveStockMap[id];
+  const getStock = (id: string, size?: string): number => {
+    const live = liveProductStockMap[id];
+    if (live) return getProductSizeStock(live, size);
     const ap = adminProducts.find((p) => p.id === id);
-    if (ap && ap.stock !== undefined && ap.stock !== null) return Number(ap.stock);
+    if (ap) return getProductSizeStock(ap, size);
     return 15;
   };
 
   const hasStockIssues = useMemo(() => {
     return cart.some((i) => {
-      const avail = getStock(i.id);
+      const avail = getStock(i.id, i.size);
       return avail <= 0 || i.qty > avail;
     });
-  }, [cart, liveStockMap, adminProducts]);
+  }, [cart, liveProductStockMap, adminProducts]);
 
   const { subtotal, savings, count } = useMemo(() => {
     let subtotal = 0;
@@ -170,26 +181,26 @@ export default function CartPage() {
       list.some((x) => x.id === p.id)
         ? list.filter((x) => x.id !== p.id)
         : [
-            ...list,
-            {
-              id: p.id,
-              name: p.name,
-              image: p.image,
-              price: p.price,
-              oldPrice: p.mrp,
-              soldOutSizes: p.soldOutSizes,
-            },
-          ]
+          ...list,
+          {
+            id: p.id,
+            name: p.name,
+            image: p.image,
+            price: p.price,
+            oldPrice: p.mrp,
+            soldOutSizes: p.soldOutSizes,
+          },
+        ]
     );
   };
 
   const changeQty = (id: string, size: string, delta: number) => {
-    const maxAvailable = getStock(id);
+    const maxAvailable = getStock(id, size);
     setCart((items) =>
       items.map((i) => {
         if (i.id === id && i.size === size) {
           if (delta > 0 && i.qty >= maxAvailable) {
-            setStockAlert(`Sorry! Only ${maxAvailable} unit${maxAvailable === 1 ? "" : "s"} are currently available in stock.`);
+            setStockAlert(`Sorry! Only ${maxAvailable} unit${maxAvailable === 1 ? "" : "s"} currently available in Size ${size}.`);
             return i;
           }
           setStockAlert(null);
@@ -209,15 +220,15 @@ export default function CartPage() {
       w.some((x) => x.id === item.id)
         ? w
         : [
-            ...w,
-            {
-              id: item.id,
-              name: item.name,
-              image: item.image,
-              price: item.price,
-              oldPrice: item.oldPrice,
-            },
-          ]
+          ...w,
+          {
+            id: item.id,
+            name: item.name,
+            image: item.image,
+            price: item.price,
+            oldPrice: item.oldPrice,
+          },
+        ]
     );
     remove(item.id, item.size);
   };
@@ -257,8 +268,8 @@ export default function CartPage() {
                 {offers.freeShippingThreshold > 0 && subtotal < offers.freeShippingThreshold
                   ? ` · Add ₹${offers.freeShippingThreshold - subtotal} more for Pan-India Free Shipping`
                   : offers.freeShippingThreshold > 0
-                  ? " · Pan-India Free Shipping unlocked!"
-                  : " · Pan-India delivery available"}
+                    ? " · Pan-India Free Shipping unlocked!"
+                    : " · Pan-India delivery available"}
               </span>
             </div>
 
@@ -273,7 +284,7 @@ export default function CartPage() {
 
             <ul className="space-y-4">
               {cart.map((item) => {
-                const avail = getStock(item.id);
+                const avail = getStock(item.id, item.size);
                 const isOutOfStock = avail <= 0;
                 const exceedsStock = item.qty > avail && !isOutOfStock;
                 const displayImg =
@@ -284,119 +295,119 @@ export default function CartPage() {
                   "/images/about.jpg";
 
                 return (
-                <li
-                  key={`${item.id}-${item.size}`}
-                  className={`${card} flex gap-4 p-3 sm:p-4`}
-                >
-                  {/* arch photo frame */}
-                  <Link
-                    href={`/product/${item.id}`}
-                    className="h-36 w-28 shrink-0 rounded-t-full rounded-b-xl border border-[#E8B8C5] bg-white p-1 sm:h-44 sm:w-32"
+                  <li
+                    key={`${item.id}-${item.size}`}
+                    className={`${card} flex gap-4 p-3 sm:p-4`}
                   >
-                    <div className="relative h-full w-full overflow-hidden rounded-t-full rounded-b-lg bg-[#FFF5F7]">
-                      <Image
-                        src={displayImg}
-                        alt={item.name || "Product"}
-                        fill
-                        sizes="128px"
-                        quality={75}
-                        unoptimized={Boolean(displayImg?.startsWith("data:"))}
-                        className="object-cover"
-                      />
-                    </div>
-                  </Link>
-
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <Link
-                          href={`/product/${item.id}`}
-                          className={`${serif} line-clamp-2 text-[20px] font-medium leading-snug text-[#332B2B] hover:text-[#B20947]`}
-                        >
-                          {item.name}
-                        </Link>
-                        <p className="mt-1 text-[13px] text-[#6f6565]">
-                          Size {item.size}
-                        </p>
+                    {/* arch photo frame */}
+                    <Link
+                      href={`/product/${item.id}`}
+                      className="h-36 w-28 shrink-0 rounded-t-full rounded-b-xl border border-[#E8B8C5] bg-white p-1 sm:h-44 sm:w-32"
+                    >
+                      <div className="relative h-full w-full overflow-hidden rounded-t-full rounded-b-lg bg-[#FFF5F7]">
+                        <Image
+                          src={displayImg}
+                          alt={item.name || "Product"}
+                          fill
+                          sizes="128px"
+                          quality={75}
+                          unoptimized={Boolean(displayImg?.startsWith("data:"))}
+                          className="object-cover"
+                        />
                       </div>
-                      <button
-                        onClick={() => remove(item.id, item.size)}
-                        aria-label={`Remove ${item.name} from shopping bag`}
-                        className={`rounded-full p-2 text-[#6f6565] hover:bg-[#FFF5F7] hover:text-[#B20947] ${focusRing}`}
-                      >
-                        <Trash2 size={18} strokeWidth={1.6} />
-                      </button>
-                    </div>
+                    </Link>
 
-                    <div className="mt-2 flex flex-wrap items-baseline gap-2">
-                      <span
-                        className={`${serif} text-[20px] font-semibold text-[#332B2B]`}
-                      >
-                        {inr(item.price)}
-                      </span>
-                      {item.oldPrice && item.oldPrice > item.price && (
-                        <>
-                          <span className="text-[12px] text-[#9b9090] line-through">
-                            {inr(item.oldPrice)}
-                          </span>
-                          <span className="rounded bg-[#F9E3E9] px-1.5 py-0.5 text-[10px] font-semibold text-[#B5607A]">
-                            {Math.round(
-                              ((item.oldPrice - item.price) / item.oldPrice) * 100
-                            )}
-                            % OFF
-                          </span>
-                        </>
-                      )}
-                      {/* Stock warnings */}
-                      {isOutOfStock && (
-                        <div className="mt-2 rounded-lg border border-[#E8CFD2] bg-[#FFF5F7] p-2 text-[12px] font-medium text-[#B20947]">
-                          Sorry! This product is currently out of stock.
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <Link
+                            href={`/product/${item.id}`}
+                            className={`${serif} line-clamp-2 text-[20px] font-medium leading-snug text-[#332B2B] hover:text-[#B20947]`}
+                          >
+                            {item.name}
+                          </Link>
+                          <p className="mt-1 text-[13px] text-[#6f6565]">
+                            Size {item.size}
+                          </p>
                         </div>
-                      )}
-                      {exceedsStock && (
-                        <div className="mt-2 rounded-lg border border-[#E8CFD2] bg-[#FFF5F7] p-2 text-[12px] font-medium text-[#B20947]">
-                          Only {avail} unit{avail === 1 ? "" : "s"} available. Please update your quantity to continue.
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-4">
-                      <div
-                        className="flex items-center gap-3"
-                        role="group"
-                        aria-label={`Quantity for ${item.name}`}
-                      >
                         <button
-                          onClick={() => changeQty(item.id, item.size, -1)}
-                          disabled={item.qty <= 1}
-                          aria-label="Decrease quantity"
-                          className={`flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-[#E99A9F] bg-white text-[#332B2B] disabled:cursor-not-allowed disabled:border-[#d9cfd2] disabled:text-[#b3a9ab] ${focusRing}`}
+                          onClick={() => remove(item.id, item.size)}
+                          aria-label={`Remove ${item.name} from shopping bag`}
+                          className={`rounded-full p-2 text-[#6f6565] hover:bg-[#FFF5F7] hover:text-[#B20947] ${focusRing}`}
                         >
-                          <Minus size={16} strokeWidth={1.8} />
+                          <Trash2 size={18} strokeWidth={1.6} />
                         </button>
-                        <span className="min-w-[1.5rem] text-center text-[15px] font-medium text-[#332B2B]">
-                          {item.qty}
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-baseline gap-2">
+                        <span
+                          className={`${serif} text-[20px] font-semibold text-[#332B2B]`}
+                        >
+                          {inr(item.price)}
                         </span>
-                        <button
-                          onClick={() => changeQty(item.id, item.size, 1)}
-                          disabled={item.qty >= avail || isOutOfStock}
-                          aria-label="Increase quantity"
-                          className={`flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-[#E99A9F] bg-white text-[#332B2B] disabled:cursor-not-allowed disabled:border-[#d9cfd2] disabled:text-[#b3a9ab] ${focusRing}`}
-                        >
-                          <Plus size={16} strokeWidth={1.8} />
-                        </button>
+                        {item.oldPrice && item.oldPrice > item.price && (
+                          <>
+                            <span className="text-[12px] text-[#9b9090] line-through">
+                              {inr(item.oldPrice)}
+                            </span>
+                            <span className="rounded bg-[#F9E3E9] px-1.5 py-0.5 text-[10px] font-semibold text-[#B5607A]">
+                              {Math.round(
+                                ((item.oldPrice - item.price) / item.oldPrice) * 100
+                              )}
+                              % OFF
+                            </span>
+                          </>
+                        )}
+                        {/* Stock warnings */}
+                        {isOutOfStock && (
+                          <div className="mt-2 rounded-lg border border-[#E8CFD2] bg-[#FFF5F7] p-2 text-[12px] font-medium text-[#B20947]">
+                            Sorry! Size {item.size} is currently out of stock.
+                          </div>
+                        )}
+                        {exceedsStock && (
+                          <div className="mt-2 rounded-lg border border-[#E8CFD2] bg-[#FFF5F7] p-2 text-[12px] font-medium text-[#B20947]">
+                            Only {avail} unit{avail === 1 ? "" : "s"} available in Size {item.size}. Please update your quantity to continue.
+                          </div>
+                        )}
                       </div>
 
-                      <button
-                        onClick={() => moveToWishlist(item)}
-                        className={`inline-flex items-center gap-1.5 rounded text-[13px] text-[#B20947] underline-offset-4 hover:underline ${focusRing}`}
-                      >
-                        <Heart size={15} strokeWidth={1.7} />
-                        Move to wishlist
-                      </button>
+                      <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-4">
+                        <div
+                          className="flex items-center gap-3"
+                          role="group"
+                          aria-label={`Quantity for ${item.name}`}
+                        >
+                          <button
+                            onClick={() => changeQty(item.id, item.size, -1)}
+                            disabled={item.qty <= 1}
+                            aria-label="Decrease quantity"
+                            className={`flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-[#E99A9F] bg-white text-[#332B2B] disabled:cursor-not-allowed disabled:border-[#d9cfd2] disabled:text-[#b3a9ab] ${focusRing}`}
+                          >
+                            <Minus size={16} strokeWidth={1.8} />
+                          </button>
+                          <span className="min-w-[1.5rem] text-center text-[15px] font-medium text-[#332B2B]">
+                            {item.qty}
+                          </span>
+                          <button
+                            onClick={() => changeQty(item.id, item.size, 1)}
+                            disabled={item.qty >= avail || isOutOfStock}
+                            aria-label="Increase quantity"
+                            className={`flex h-9 w-9 items-center justify-center rounded-full border-[1.5px] border-[#E99A9F] bg-white text-[#332B2B] disabled:cursor-not-allowed disabled:border-[#d9cfd2] disabled:text-[#b3a9ab] ${focusRing}`}
+                          >
+                            <Plus size={16} strokeWidth={1.8} />
+                          </button>
+                        </div>
+
+                        <button
+                          onClick={() => moveToWishlist(item)}
+                          className={`inline-flex items-center gap-1.5 rounded text-[13px] text-[#B20947] underline-offset-4 hover:underline ${focusRing}`}
+                        >
+                          <Heart size={15} strokeWidth={1.7} />
+                          Move to wishlist
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </li>
+                  </li>
                 );
               })}
             </ul>

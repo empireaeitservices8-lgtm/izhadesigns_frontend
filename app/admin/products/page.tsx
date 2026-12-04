@@ -5,7 +5,15 @@ import Image from "next/image";
 import Link from "next/link";
 import { Edit3, ExternalLink, Eye, Plus, Search, Trash2, Upload, X } from "lucide-react";
 import { KEYS, inr, useStored } from "@/lib/izha-store";
-import { isProductNew, type CategoryName, type CategorySlug } from "@/lib/products";
+import {
+  getProductTotalStock,
+  getSizeStockBreakdown,
+  getSizeStockMap,
+  hasSizeWiseInventory,
+  isProductNew,
+  type CategoryName,
+  type CategorySlug,
+} from "@/lib/products";
 import {
   ALL_CLOTH_SIZES,
   DEFAULT_ADMIN_PRODUCTS,
@@ -92,6 +100,9 @@ type ProductFormState = {
   price: string;
   mrp: string;
   stock: string;
+  sizeStock: Record<string, string>;
+  hasSizeStock: boolean;
+  legacyStock?: number;
   sizes: string[];
   soldOutSizes: string[];
   sizeChart: SizeChartRow[];
@@ -105,13 +116,25 @@ type ProductFormState = {
   newDays: string;
 };
 
+const DEFAULT_NEW_SIZE_STOCK: Record<string, string> = {
+  XS: "5",
+  S: "5",
+  M: "5",
+  L: "5",
+  XL: "5",
+  XXL: "5",
+  XXXL: "5",
+};
+
 const EMPTY_FORM: ProductFormState = {
   name: "",
   category: "Kurtas",
   color: "Dusty Rose",
   price: "1499",
   mrp: "2199",
-  stock: "15",
+  stock: "35",
+  sizeStock: { ...DEFAULT_NEW_SIZE_STOCK },
+  hasSizeStock: true,
   sizes: ["XS", "S", "M", "L", "XL", "XXL", "XXXL"],
   soldOutSizes: [],
   sizeChart: [],
@@ -243,9 +266,12 @@ export default function AdminProductsPage() {
               price: p.price,
               mrp: p.mrp,
               stock: p.stock !== undefined ? Number(p.stock) : 15,
-              color: "Dusty Rose",
+              color: p.color || "Dusty Rose",
               sizes: p.sizes || [],
               soldOutSizes: p.soldOutSizes || [],
+              sizeStock: p.sizeStock || {},
+              variants: Array.isArray(p.variants) ? p.variants : [],
+              hasSizeStock: Boolean(p.hasSizeStock),
               sizeChart: p.sizeChart || [],
               image: p.image,
               gallery: p.gallery || [p.image],
@@ -286,14 +312,34 @@ export default function AdminProductsPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [deleteTarget]);
 
+  const hasLowOrOutSize = (p: AdminProduct) => {
+    const total = getProductTotalStock(p);
+    if (total <= LOW_STOCK) return true;
+    if (hasSizeWiseInventory(p)) {
+      return getSizeStockBreakdown(p).some((s) => s.stock <= LOW_STOCK);
+    }
+    return false;
+  };
+
+  const hasLowSizeOnly = (p: AdminProduct) => {
+    const total = getProductTotalStock(p);
+    if (total <= 0) return false;
+    if (total <= LOW_STOCK) return true;
+    if (hasSizeWiseInventory(p)) {
+      return getSizeStockBreakdown(p).some((s) => s.stock <= LOW_STOCK);
+    }
+    return false;
+  };
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const matched = products.filter((p) => {
+      const total = getProductTotalStock(p);
       if (catFilter !== "All" && p.category !== catFilter) return false;
-      if (stockFilter === "low_and_out" && p.stock > 5) return false;
-      if (stockFilter === "low" && (p.stock <= 0 || p.stock >= 5)) return false;
-      if (stockFilter === "out" && p.stock > 0) return false;
-      if (stockFilter === "in" && p.stock <= 5) return false;
+      if (stockFilter === "low_and_out" && !hasLowOrOutSize(p)) return false;
+      if (stockFilter === "low" && !hasLowSizeOnly(p)) return false;
+      if (stockFilter === "out" && total > 0) return false;
+      if (stockFilter === "in" && hasLowOrOutSize(p)) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -327,14 +373,17 @@ export default function AdminProductsPage() {
   }, [filtered, currentPage]);
 
   const stats = useMemo(() => {
-    const lowStock = products.filter((p) => p.stock > 0 && p.stock <= LOW_STOCK).length;
-    const outOfStock = products.filter((p) => p.stock <= 0).length;
+    const lowStock = products.filter((p) => hasLowSizeOnly(p)).length;
+    const outOfStock = products.filter((p) => getProductTotalStock(p) <= 0).length;
     return { lowStock, outOfStock };
   }, [products]);
 
   const openCreate = () => {
     setForm({
       ...EMPTY_FORM,
+      sizeStock: { ...DEFAULT_NEW_SIZE_STOCK },
+      hasSizeStock: true,
+      legacyStock: undefined,
       newDays: String(newTagDuration || 30),
       isNew: true,
     });
@@ -350,6 +399,19 @@ export default function AdminProductsPage() {
       : p.image
         ? [p.image]
         : [];
+    const usesSizeStock = hasSizeWiseInventory(p);
+    const existingMap = getSizeStockMap(p);
+    const initialSizeStock: Record<string, string> = {};
+    for (const s of p.sizes) {
+      const norm = s.trim().toUpperCase();
+      if (usesSizeStock) {
+        initialSizeStock[s] = String(existingMap[norm] ?? 0);
+      } else {
+        // Legacy product: keep blank so we never arbitrarily split legacy stock
+        initialSizeStock[s] = "";
+      }
+    }
+
     setForm({
       id: p.id,
       name: p.name,
@@ -357,7 +419,10 @@ export default function AdminProductsPage() {
       color: p.color,
       price: String(p.price),
       mrp: String(p.mrp),
-      stock: String(p.stock),
+      stock: String(getProductTotalStock(p)),
+      sizeStock: initialSizeStock,
+      hasSizeStock: usesSizeStock,
+      legacyStock: usesSizeStock ? undefined : p.stock,
       sizes: [...p.sizes],
       soldOutSizes: [...(p.soldOutSizes ?? [])],
       sizeChart: [...((p as unknown as { sizeChart?: SizeChartRow[] }).sizeChart ?? [])],
@@ -470,9 +535,39 @@ export default function AdminProductsPage() {
   const addSize = (sizeLabel: string) => {
     const clean = sizeLabel.trim().toUpperCase();
     if (!clean) return;
-    setForm((f) =>
-      f.sizes.includes(clean) ? f : { ...f, sizes: sortSizes([...f.sizes, clean]) }
-    );
+    setForm((f) => {
+      if (f.sizes.includes(clean)) return f;
+      const nextSizeStock = {
+        ...f.sizeStock,
+        [clean]: f.hasSizeStock ? "0" : "",
+      };
+      return {
+        ...f,
+        sizes: sortSizes([...f.sizes, clean]),
+        sizeStock: nextSizeStock,
+      };
+    });
+  };
+
+  const setSizeStockCell = (sizeLabel: string, value: string) => {
+    setForm((f) => {
+      const nextSizeStock = { ...f.sizeStock, [sizeLabel]: value };
+      const trimmed = value.trim();
+      const parsed = trimmed === "" ? null : Number(trimmed);
+      let nextSoldOut = f.soldOutSizes;
+      if (parsed !== null && Number.isFinite(parsed)) {
+        if (parsed <= 0 && !nextSoldOut.includes(sizeLabel)) {
+          nextSoldOut = [...nextSoldOut, sizeLabel];
+        } else if (parsed > 0 && nextSoldOut.includes(sizeLabel)) {
+          nextSoldOut = nextSoldOut.filter((s) => s !== sizeLabel);
+        }
+      }
+      return {
+        ...f,
+        sizeStock: nextSizeStock,
+        soldOutSizes: nextSoldOut,
+      };
+    });
   };
 
   const setChartCell = (size: string, field: "bust" | "waist" | "hip", value: string) => {
@@ -515,34 +610,110 @@ export default function AdminProductsPage() {
   };
 
   const removeSize = (sizeLabel: string) => {
-    setForm((f) => ({
-      ...f,
-      sizes: f.sizes.filter((s) => s !== sizeLabel),
-      soldOutSizes: f.soldOutSizes.filter((s) => s !== sizeLabel),
-      sizeChart: f.sizeChart.filter((r) => r.size !== sizeLabel),
-    }));
+    setForm((f) => {
+      const nextSizeStock = { ...f.sizeStock };
+      delete nextSizeStock[sizeLabel];
+      return {
+        ...f,
+        sizes: f.sizes.filter((s) => s !== sizeLabel),
+        soldOutSizes: f.soldOutSizes.filter((s) => s !== sizeLabel),
+        sizeChart: f.sizeChart.filter((r) => r.size !== sizeLabel),
+        sizeStock: nextSizeStock,
+      };
+    });
   };
 
   const toggleSoldOutSize = (sizeLabel: string) => {
-    setForm((f) => ({
-      ...f,
-      soldOutSizes: f.soldOutSizes.includes(sizeLabel)
-        ? f.soldOutSizes.filter((s) => s !== sizeLabel)
-        : [...f.soldOutSizes, sizeLabel],
-    }));
+    setForm((f) => {
+      const markingSoldOut = !f.soldOutSizes.includes(sizeLabel);
+      const nextSoldOut = markingSoldOut
+        ? [...f.soldOutSizes, sizeLabel]
+        : f.soldOutSizes.filter((s) => s !== sizeLabel);
+      const nextSizeStock = { ...f.sizeStock };
+      if (f.hasSizeStock || Object.values(f.sizeStock).some((v) => String(v || "").trim() !== "")) {
+        if (markingSoldOut) {
+          nextSizeStock[sizeLabel] = "0";
+        } else if (Number(nextSizeStock[sizeLabel] || 0) <= 0) {
+          nextSizeStock[sizeLabel] = "1";
+        }
+      }
+      return {
+        ...f,
+        soldOutSizes: nextSoldOut,
+        sizeStock: nextSizeStock,
+      };
+    });
   };
+
+  const modalSizeStockSummary = useMemo(() => {
+    const hasAnyEntered = form.sizes.some((s) => String(form.sizeStock[s] ?? "").trim() !== "");
+    const activeMode = !form.id || form.hasSizeStock || hasAnyEntered;
+    if (!activeMode) {
+      const legacyVal = form.legacyStock !== undefined ? form.legacyStock : Math.max(0, Number(form.stock) || 0);
+      return {
+        isSizeManaged: false,
+        totalStock: legacyVal,
+        lowCount: 0,
+        outCount: 0,
+        inStockCount: form.sizes.length,
+      };
+    }
+    let totalStock = 0;
+    let lowCount = 0;
+    let outCount = 0;
+    let inStockCount = 0;
+    for (const s of form.sizes) {
+      const n = Math.max(0, Math.floor(Number(form.sizeStock[s]) || 0));
+      totalStock += n;
+      if (n <= 0) outCount += 1;
+      else if (n <= LOW_STOCK) lowCount += 1;
+      else inStockCount += 1;
+    }
+    return {
+      isSizeManaged: true,
+      totalStock,
+      lowCount,
+      outCount,
+      inStockCount,
+    };
+  }, [form.id, form.hasSizeStock, form.legacyStock, form.stock, form.sizes, form.sizeStock]);
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     const price = Number(form.price);
     const mrp = Number(form.mrp);
-    const stock = Number(form.stock);
 
     if (form.name.trim().length < 2) return setFormError("Enter a product title.");
     if (!Number.isFinite(price) || price <= 0) return setFormError("Enter a valid selling price.");
     if (!Number.isFinite(mrp) || mrp < price) return setFormError("MRP must be equal to or greater than selling price.");
-    if (!Number.isFinite(stock) || stock < 0) return setFormError("Stock cannot be negative.");
     if (form.sizes.length === 0) return setFormError("Keep or add at least one size.");
+
+    const hasAnySizeStockEntry = form.sizes.some((s) => String(form.sizeStock[s] ?? "").trim() !== "");
+    const shouldSaveSizeStock = !form.id || form.hasSizeStock || hasAnySizeStockEntry;
+
+    let finalStock = Math.max(0, Math.floor(Number(form.stock) || 0));
+    let cleanSizeStock: Record<string, number> | undefined = undefined;
+    let finalSoldOutSizes = [...form.soldOutSizes];
+
+    if (shouldSaveSizeStock) {
+      cleanSizeStock = {};
+      let sum = 0;
+      const derivedSoldOut: string[] = [];
+      for (const s of form.sizes) {
+        const rawVal = String(form.sizeStock[s] ?? "").trim();
+        const num = rawVal === "" ? 0 : Number(rawVal);
+        if (!Number.isFinite(num) || num < 0 || !Number.isInteger(num)) {
+          return setFormError(`Enter a valid non-negative whole number stock quantity for size ${s}.`);
+        }
+        cleanSizeStock[s] = num;
+        sum += num;
+        if (num <= 0) derivedSoldOut.push(s);
+      }
+      finalStock = sum;
+      finalSoldOutSizes = derivedSoldOut;
+    } else if (!Number.isFinite(finalStock) || finalStock < 0) {
+      return setFormError("Stock cannot be negative.");
+    }
 
     if (form.images.length === 0) return setFormError("Please upload at least 1 cloth image (you can upload 4 or 5 images).");
 
@@ -568,7 +739,7 @@ export default function AdminProductsPage() {
 
     try {
       if (form.id) {
-        const updatedProductData = {
+        const updatedProductData: any = {
           id: form.id,
           name: form.name.trim(),
           category: form.category,
@@ -576,9 +747,9 @@ export default function AdminProductsPage() {
           color: form.color.trim() || "Dusty Rose",
           price,
           mrp,
-          stock,
+          stock: finalStock,
           sizes: form.sizes,
-          soldOutSizes: form.soldOutSizes,
+          soldOutSizes: finalSoldOutSizes,
           sizeChart: chart,
           image: primaryImage,
           gallery: form.images,
@@ -590,6 +761,10 @@ export default function AdminProductsPage() {
           isNew: form.isNew,
           newDays: durationDays,
         };
+        if (cleanSizeStock) {
+          updatedProductData.sizeStock = cleanSizeStock;
+          updatedProductData.hasSizeStock = true;
+        }
 
         const res = await fetch(apiUrl(`/products/${encodeURIComponent(form.id)}`), {
           method: "PUT",
@@ -633,10 +808,12 @@ export default function AdminProductsPage() {
           color: form.color.trim() || "Dusty Rose",
           price,
           mrp,
-          stock,
+          stock: finalStock,
+          sizeStock: cleanSizeStock || {},
+          hasSizeStock: Boolean(cleanSizeStock),
           soldCount: 0,
           sizes: form.sizes,
-          soldOutSizes: form.soldOutSizes,
+          soldOutSizes: finalSoldOutSizes,
           sizeChart: chart,
           image: primaryImage,
           gallery: form.images,
@@ -889,16 +1066,16 @@ export default function AdminProductsPage() {
                 >
                   <option value="all">All Stock Levels ({products.length})</option>
                   <option value="low_and_out">
-                    Out of Stock &amp; Low Stock (≤ 5 units) ({products.filter((p) => p.stock <= 5).length})
+                    Out of Stock &amp; Low Stock (≤ {LOW_STOCK} units) ({products.filter((p) => hasLowOrOutSize(p)).length})
                   </option>
                   <option value="out">
                     Out of Stock (0 units) ({stats.outOfStock})
                   </option>
                   <option value="low">
-                    Low Stock (&lt; 5 units) ({products.filter((p) => p.stock > 0 && p.stock < 5).length})
+                    Low Stock / Low Size Stock (≤ {LOW_STOCK}) ({stats.lowStock})
                   </option>
                   <option value="in">
-                    In Stock (&gt; 5 units) ({products.filter((p) => p.stock > 5).length})
+                    In Stock (&gt; {LOW_STOCK} all sizes) ({products.filter((p) => !hasLowOrOutSize(p)).length})
                   </option>
                 </select>
               </div>
@@ -1005,57 +1182,126 @@ export default function AdminProductsPage() {
                           </div>
                         </div>
 
-                        {/* Sizes */}
+                        {/* Size-Wise Stock Breakdown */}
                         <div className="mt-3 border-t border-black/5 pt-3">
-                          <p className="m-0 text-[10px] font-medium uppercase tracking-[0.15em] text-black/50">
-                            Active Sizes ({p.sizes.length})
-                          </p>
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {p.sizes.map((s) => (
-                              <span
-                                key={s}
-                                className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${(p.soldOutSizes ?? []).includes(s)
-                                  ? "border-[#e3d9d9] text-[#9b9090] line-through"
-                                  : "border-[#E8B8C5] bg-[#EFE2CE] text-[#332B2B]"
-                                  }`}
-                              >
-                                {s}
-                              </span>
-                            ))}
-                          </div>
+                          {(() => {
+                            const usesSizeStock = hasSizeWiseInventory(p);
+                            const sizeMap = getSizeStockMap(p);
+                            const lowSizes = usesSizeStock
+                              ? p.sizes.filter((s) => {
+                                  const qty = sizeMap[s.trim().toUpperCase()] ?? 0;
+                                  return qty > 0 && qty <= LOW_STOCK;
+                                })
+                              : [];
+                            const outSizes = usesSizeStock
+                              ? p.sizes.filter((s) => (sizeMap[s.trim().toUpperCase()] ?? 0) <= 0)
+                              : (p.soldOutSizes ?? []);
+
+                            return (
+                              <>
+                                <div className="flex flex-wrap items-center justify-between gap-1">
+                                  <p className="m-0 text-[10px] font-medium uppercase tracking-[0.15em] text-black/50">
+                                    {usesSizeStock ? `Size-Wise Stock (${p.sizes.length})` : `Active Sizes (${p.sizes.length})`}
+                                  </p>
+                                  {usesSizeStock && (lowSizes.length > 0 || outSizes.length > 0) && (
+                                    <span className="text-[10px] font-semibold text-[#B20947]">
+                                      {outSizes.length > 0 ? `${outSizes.length} out` : ""}
+                                      {outSizes.length > 0 && lowSizes.length > 0 ? " · " : ""}
+                                      {lowSizes.length > 0 ? `${lowSizes.length} low` : ""}
+                                    </span>
+                                  )}
+                                  {!usesSizeStock && (
+                                    <span className="rounded bg-[#FAF1E4] px-1.5 py-0.5 text-[9px] font-medium text-[#8F3057] border border-[#E8CFD2]">
+                                      Set per-size stock in Edit
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-1.5 flex flex-wrap gap-1">
+                                  {p.sizes.map((s) => {
+                                    const norm = s.trim().toUpperCase();
+                                    const qty = usesSizeStock ? (sizeMap[norm] ?? 0) : null;
+                                    const isOut = usesSizeStock ? (qty ?? 0) <= 0 : (p.soldOutSizes ?? []).includes(s);
+                                    const isLow = usesSizeStock && qty !== null && qty > 0 && qty <= LOW_STOCK;
+
+                                    return (
+                                      <span
+                                        key={s}
+                                        title={
+                                          usesSizeStock
+                                            ? `Size ${s}: ${qty} in stock${isOut ? " (Out of Stock)" : isLow ? " (Low Stock)" : ""}`
+                                            : `Size ${s}`
+                                        }
+                                        className={`lining-nums inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                                          isOut
+                                            ? "border-[#e3d9d9] bg-[#f8f5f5] text-[#9b9090] line-through"
+                                            : isLow
+                                              ? "border-[#E99A9F] bg-[#FFF5F7] text-[#B20947]"
+                                              : "border-[#E8B8C5] bg-[#EFE2CE] text-[#332B2B]"
+                                        }`}
+                                      >
+                                        <span>{s}</span>
+                                        {usesSizeStock && (
+                                          <span
+                                            className={`font-semibold ${
+                                              isOut ? "text-[#9b9090]" : isLow ? "text-[#B20947]" : "text-[#3a6b42]"
+                                            }`}
+                                          >
+                                            :{qty}
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            );
+                          })()}
                         </div>
 
-                        {/* Stock + Actions */}
+                        {/* Total Stock + Actions */}
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-black/5 pt-3">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[12px] text-black/55">Stock:</span>
-                            <button
-                              type="button"
-                              onClick={() => updateStock(p.id, -1)}
-                              aria-label={`Decrease stock of ${p.name}`}
-                              className="h-8 w-8 rounded-full border border-[#E8B8C5] bg-[#FAF3E8] text-[13px] font-semibold hover:bg-[#EFE2CE] sm:h-7 sm:w-7"
-                            >
-                              -
-                            </button>
-                            <span
-                              className={`lining-nums min-w-6 text-center text-[13px] font-semibold ${p.stock === 0
-                                ? "text-[#B20947]"
-                                : p.stock <= 5
-                                  ? "text-[#b5607a]"
-                                  : "text-[#3a6b42]"
-                                }`}
-                            >
-                              {p.stock}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => updateStock(p.id, 1)}
-                              aria-label={`Increase stock of ${p.name}`}
-                              className="h-8 w-8 rounded-full border border-[#E8B8C5] bg-[#FAF3E8] text-[13px] font-semibold hover:bg-[#EFE2CE] sm:h-7 sm:w-7"
-                            >
-                              +
-                            </button>
-                          </div>
+                          {(() => {
+                            const totalStock = getProductTotalStock(p);
+                            const usesSizeStock = hasSizeWiseInventory(p);
+                            return (
+                              <div className="flex items-center gap-2">
+                                <span className="text-[12px] text-black/55">
+                                  {usesSizeStock ? "Total Stock:" : "Legacy Stock:"}
+                                </span>
+                                {!usesSizeStock && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateStock(p.id, -1)}
+                                    aria-label={`Decrease stock of ${p.name}`}
+                                    className="h-8 w-8 rounded-full border border-[#E8B8C5] bg-[#FAF3E8] text-[13px] font-semibold hover:bg-[#EFE2CE] sm:h-7 sm:w-7"
+                                  >
+                                    -
+                                  </button>
+                                )}
+                                <span
+                                  className={`lining-nums min-w-6 text-center text-[13px] font-semibold ${
+                                    totalStock === 0
+                                      ? "text-[#B20947]"
+                                      : totalStock <= LOW_STOCK
+                                        ? "text-[#b5607a]"
+                                        : "text-[#3a6b42]"
+                                  }`}
+                                >
+                                  {totalStock}
+                                </span>
+                                {!usesSizeStock && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateStock(p.id, 1)}
+                                    aria-label={`Increase stock of ${p.name}`}
+                                    className="h-8 w-8 rounded-full border border-[#E8B8C5] bg-[#FAF3E8] text-[13px] font-semibold hover:bg-[#EFE2CE] sm:h-7 sm:w-7"
+                                  >
+                                    +
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })()}
 
                           <div className="flex items-center gap-1.5">
                             <Link
@@ -1256,17 +1502,45 @@ export default function AdminProductsPage() {
                   />
                 </label>
 
-                <label className="block">
+                <div className="block sm:col-span-2">
                   <span className="mb-1 block text-[13px] font-medium text-[#332B2B]">
-                    Stock Quantity *
+                    Total Stock (Auto-calculated from Size-Wise Inventory)
                   </span>
-                  <input
-                    type="number"
-                    className={inputCls}
-                    value={form.stock}
-                    onChange={(e) => setForm({ ...form, stock: e.target.value })}
-                  />
-                </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E8B8C5] bg-[#FAF1E4] px-3.5 py-2.5">
+                    <div className="flex items-baseline gap-2">
+                      <span
+                        className={`lining-nums text-[20px] font-semibold ${
+                          modalSizeStockSummary.totalStock === 0
+                            ? "text-[#B20947]"
+                            : modalSizeStockSummary.totalStock <= LOW_STOCK
+                              ? "text-[#b5607a]"
+                              : "text-[#3a6b42]"
+                        }`}
+                      >
+                        {modalSizeStockSummary.totalStock}
+                      </span>
+                      <span className="text-[12px] text-[#6f6565]">
+                        {modalSizeStockSummary.isSizeManaged
+                          ? `units across ${form.sizes.length} size${form.sizes.length === 1 ? "" : "s"}`
+                          : "legacy total units (set per-size quantities below)"}
+                      </span>
+                    </div>
+                    {modalSizeStockSummary.isSizeManaged && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                        {modalSizeStockSummary.lowCount > 0 && (
+                          <span className="rounded-full bg-[#FFF5F7] px-2 py-0.5 text-[#B20947] border border-[#E99A9F]">
+                            {modalSizeStockSummary.lowCount} low-stock size{modalSizeStockSummary.lowCount === 1 ? "" : "s"}
+                          </span>
+                        )}
+                        {modalSizeStockSummary.outCount > 0 && (
+                          <span className="rounded-full bg-[#f3efef] px-2 py-0.5 text-[#6f6565]">
+                            {modalSizeStockSummary.outCount} out of stock
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
 
                 {/* Multi-image upload: 4 to 5 images */}
                 <div className="block sm:col-span-2">
@@ -1429,17 +1703,28 @@ export default function AdminProductsPage() {
                   </div>
                 </div>
 
-                {/* Size measurements shown to customers in the Size Guide */}
+                {/* Size-wise stock & measurements shown to customers */}
                 <div className="min-w-0 rounded-xl border border-[#DFCBB3] bg-[#EFE2CE] p-3.5 sm:col-span-2 sm:p-4">
-                  <p className="text-[13px] font-semibold text-[#332B2B]">
-                    Sizes &amp; measurements (shown in the customer Size Guide)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="m-0 text-[13px] font-semibold text-[#332B2B]">
+                      Sizes, Stock &amp; Measurements *
+                    </p>
+                    <span className="lining-nums rounded-full border border-[#E8B8C5] bg-[#FAF3E8] px-2.5 py-0.5 text-[11px] font-semibold text-[#B20947]">
+                      Total Stock: {modalSizeStockSummary.totalStock}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[12px] text-[#6f6565]">
+                    Set stock quantities separately for every available size (e.g. XS: 5, S: 9, M: 12). Total stock updates
+                    automatically. Any size with 0 stock is marked Out of Stock for customers. Remove sizes with × or add
+                    custom sizes (e.g. 34, 4XL). Leave measurement boxes empty to use the default Size Guide.
                   </p>
-                  <p className="mt-0.5 text-[12px] text-[#6f6565]">
-                    Every row is a size the customer can pick. Remove a size with × (for example XS) or add a new one
-                    (for example 34 or 4XL). Type bust, waist and hip in inches for the first size, set how much each next
-                    size adds, then click &ldquo;Fill remaining sizes&rdquo;. You can still edit any box by hand. Leave all
-                    measurement boxes empty to use the default chart.
-                  </p>
+
+                  {form.id && !form.hasSizeStock && (
+                    <div className="mt-2.5 rounded-lg border border-[#E99A9F] bg-[#FFF5F7] px-3 py-2 text-[12px] text-[#8F3057]">
+                      <strong>Legacy stock ({form.legacyStock ?? form.stock} units):</strong> Enter stock per size below to
+                      switch this product to size-wise inventory, or leave all stock boxes blank to keep legacy stock unchanged.
+                    </div>
+                  )}
 
                   {/* Add a size */}
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
@@ -1523,10 +1808,11 @@ export default function AdminProductsPage() {
                   )}
 
                   <div className="mt-3 max-w-full overflow-x-auto rounded-lg border border-[#DFCBB3] bg-[#FAF3E8]">
-                    <table className="w-full min-w-[430px] text-left text-[13px] sm:min-w-[560px]">
+                    <table className="w-full min-w-[500px] text-left text-[13px] sm:min-w-[600px]">
                       <thead>
                         <tr className="text-[11px] uppercase tracking-[0.1em] text-[#6f6565]">
                           <th className="px-2 py-2 font-medium sm:px-3">Size</th>
+                          <th className="px-1.5 py-2 font-semibold text-[#B20947] sm:px-2">Stock *</th>
                           <th className="px-1.5 py-2 font-medium sm:px-2">Bust</th>
                           <th className="px-1.5 py-2 font-medium sm:px-2">Waist</th>
                           <th className="px-1.5 py-2 font-medium sm:px-2">Hip</th>
@@ -1539,16 +1825,57 @@ export default function AdminProductsPage() {
                       <tbody>
                         {form.sizes.length === 0 && (
                           <tr>
-                            <td colSpan={6} className="px-3 py-4 text-center text-[12px] text-[#6f6565]">
+                            <td colSpan={7} className="px-3 py-4 text-center text-[12px] text-[#6f6565]">
                               No sizes yet. Add at least one size above.
                             </td>
                           </tr>
                         )}
                         {form.sizes.map((s) => {
                           const row = form.sizeChart.find((r) => r.size === s);
+                          const stockStr = form.sizeStock[s] ?? "";
+                          const hasStockVal = stockStr.trim() !== "";
+                          const stockNum = hasStockVal ? Number(stockStr) : null;
+                          const isOutRow =
+                            (stockNum !== null && Number.isFinite(stockNum) && stockNum <= 0) ||
+                            form.soldOutSizes.includes(s);
+                          const isLowRow =
+                            stockNum !== null && Number.isFinite(stockNum) && stockNum > 0 && stockNum <= LOW_STOCK;
                           return (
                             <tr key={s} className="border-t border-[#DFCBB3]">
-                              <td className="px-2 py-1.5 font-semibold text-[#332B2B] sm:px-3">{s}</td>
+                              <td className="px-2 py-1.5 font-semibold text-[#332B2B] sm:px-3">
+                                <div className="flex items-center gap-1.5">
+                                  <span>{s}</span>
+                                  {isOutRow && hasStockVal && (
+                                    <span className="rounded bg-[#f3efef] px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#6f6565]">
+                                      Out
+                                    </span>
+                                  )}
+                                  {isLowRow && (
+                                    <span className="rounded bg-[#FFF5F7] px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[#B20947]">
+                                      Low
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-1.5 py-1.5 sm:px-2">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  inputMode="numeric"
+                                  aria-label={`Stock quantity for size ${s}`}
+                                  className={`${inputCls} lining-nums !w-20 !px-2 !py-1.5 text-[13px] font-semibold ${
+                                    isOutRow && hasStockVal
+                                      ? "!border-[#d9cfd2] text-[#9b9090]"
+                                      : isLowRow
+                                        ? "!border-[#E99A9F] text-[#B20947]"
+                                        : "text-[#332B2B]"
+                                  }`}
+                                  value={stockStr}
+                                  onChange={(e) => setSizeStockCell(s, e.target.value)}
+                                  placeholder="0"
+                                />
+                              </td>
                               {(["bust", "waist", "hip"] as const).map((field) => (
                                 <td key={field} className="px-1.5 py-1.5 sm:px-2">
                                   <input
@@ -1563,7 +1890,7 @@ export default function AdminProductsPage() {
                               <td className="px-1.5 py-1.5 sm:px-2">
                                 <input
                                   type="checkbox"
-                                  checked={form.soldOutSizes.includes(s)}
+                                  checked={isOutRow}
                                   onChange={() => toggleSoldOutSize(s)}
                                   aria-label={`Mark size ${s} as sold out`}
                                   className="h-4 w-4 accent-[#B20947]"

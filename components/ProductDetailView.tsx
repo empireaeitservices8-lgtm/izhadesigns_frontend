@@ -32,7 +32,10 @@ import {
 } from "@/lib/izha-store";
 import {
   getProductById,
+  getProductSizeStock,
+  getProductTotalStock,
   getRelatedProducts,
+  hasSizeWiseInventory,
   isProductNew,
   type Product,
   type ProductReview,
@@ -130,7 +133,7 @@ export default function ProductDetailView({
       setLoading(false);
     }
     // Always fetch live stock and details from the database API
-    fetch(`/api/products/${encodeURIComponent(productId)}`)
+    fetch(`/api/products/${encodeURIComponent(productId)}`, { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && data.product) {
@@ -151,11 +154,26 @@ export default function ProductDetailView({
       : (Array.isArray(localChart) ? localChart : []);
     const sizes = (apiProduct?.sizes?.length ? apiProduct.sizes : localProduct?.sizes) || [];
     const soldOutSizes = (apiProduct?.soldOutSizes !== undefined ? apiProduct.soldOutSizes : localProduct?.soldOutSizes) || [];
+    const sizeStock =
+      apiProduct && apiProduct.sizeStock !== undefined
+        ? apiProduct.sizeStock
+        : localProduct?.sizeStock;
+    const variants =
+      apiProduct && apiProduct.variants !== undefined
+        ? apiProduct.variants
+        : localProduct?.variants;
+    const hasSizeStock =
+      apiProduct && apiProduct.hasSizeStock !== undefined
+        ? apiProduct.hasSizeStock
+        : localProduct?.hasSizeStock;
     const reviews = (apiProduct as any)?.reviews || (localProduct as any)?.reviews || [];
     return {
       ...base,
       sizes,
       soldOutSizes,
+      sizeStock,
+      variants,
+      hasSizeStock,
       sizeChart,
       reviews,
     };
@@ -191,9 +209,14 @@ export default function ProductDetailView({
 
 function ProductDetailContent({ product }: { product: Product | AdminProduct }) {
   const [activeImage, setActiveImage] = useState(0);
+  const isSizeInStock = (sz: string) =>
+    product.sizes.includes(sz) &&
+    !(product.soldOutSizes ?? []).includes(sz) &&
+    getProductSizeStock(product, sz) > 0;
+
   const [selectedSize, setSelectedSize] = useState<string | null>(() => {
-    const s = product.sizes?.find((sz: string) => !product.soldOutSizes?.includes(sz));
-    return s || product.sizes?.[0] || "M";
+    const s = product.sizes?.find((sz: string) => isSizeInStock(sz));
+    return s || null;
   });
   const [sizeGuideOpen, setSizeGuideOpen] = useState(false);
   const [qty, setQty] = useState(1);
@@ -203,6 +226,25 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
     type: "error" | "success";
     text: string;
   } | null>(null);
+
+  const totalStock = getProductTotalStock(product);
+  const usesSizeStock = hasSizeWiseInventory(product);
+  const selectedSizeStock = selectedSize ? getProductSizeStock(product, selectedSize) : 0;
+
+  useEffect(() => {
+    if (!selectedSize || !isSizeInStock(selectedSize)) {
+      const nextAvail = product.sizes?.find((sz: string) => isSizeInStock(sz)) || null;
+      if (nextAvail !== selectedSize) {
+        setSelectedSize(nextAvail);
+      }
+    }
+  }, [product.sizes, product.soldOutSizes, product.sizeStock, product.stock]);
+
+  useEffect(() => {
+    if (selectedSizeStock > 0 && qty > selectedSizeStock) {
+      setQty(selectedSizeStock);
+    }
+  }, [selectedSizeStock, qty]);
 
   useEffect(() => {
     if (product?.name) {
@@ -340,24 +382,38 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
   };
 
   const handleAddToCart = () => {
-    if (stockCount <= 0) {
+    if (totalStock <= 0) {
       setFeedback({ type: "error", text: "Sorry! This product is currently out of stock." });
       return;
     }
 
-    const availableSize = product.sizes?.find((sz: string) => !(product.soldOutSizes ?? []).includes(sz));
-    const sizeToUse = (selectedSize && !(product.soldOutSizes ?? []).includes(selectedSize))
-      ? selectedSize
-      : (availableSize || product.sizes?.[0] || "M");
+    if (!selectedSize || !isSizeInStock(selectedSize)) {
+      setFeedback({
+        type: "error",
+        text: "Please select an available size.",
+      });
+      return;
+    }
+
+    const sizeToUse = selectedSize;
+    const availForSize = getProductSizeStock(product, sizeToUse);
+
+    if (availForSize <= 0) {
+      setFeedback({
+        type: "error",
+        text: `Sorry! Size ${sizeToUse} is currently out of stock.`,
+      });
+      return;
+    }
 
     const currentInCart = cart
       .filter((x) => String(x.id) === String(product.id) && x.size === sizeToUse)
       .reduce((acc, c) => acc + c.qty, 0);
 
-    if (currentInCart + qty > stockCount) {
+    if (currentInCart + qty > availForSize) {
       setFeedback({
         type: "error",
-        text: `Sorry! Only ${stockCount} unit${stockCount === 1 ? "" : "s"} available in stock.${
+        text: `Sorry! Only ${availForSize} unit${availForSize === 1 ? "" : "s"} available in Size ${sizeToUse}.${
           currentInCart > 0 ? ` You already have ${currentInCart} in your bag.` : ""
         }`,
       });
@@ -376,7 +432,7 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
         const next = [...items];
         next[idx] = {
           ...next[idx],
-          qty: Math.min(stockCount, next[idx].qty + qty),
+          qty: Math.min(availForSize, next[idx].qty + qty),
         };
         updatedCart = next;
         return next;
@@ -404,7 +460,7 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
         (x) => String(x.id) === String(product.id) && x.size === sizeToUse
       );
       if (idx >= 0) {
-        cur[idx] = { ...cur[idx], qty: Math.min(stockCount, cur[idx].qty + qty) };
+        cur[idx] = { ...cur[idx], qty: Math.min(availForSize, cur[idx].qty + qty) };
       } else {
         cur.push({
           id: String(product.id),
@@ -489,7 +545,7 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
     );
 
   const colorLabel = "color" in product ? product.color : undefined;
-  const stockCount = "stock" in product && product.stock !== undefined && product.stock !== null ? Math.max(0, Number(product.stock)) : 15;
+  const stockCount = totalStock;
 
   // Standard products (XS to XXXL only) keep the full row with unavailable sizes crossed out.
   // Products using number or custom sizes (34, 36, 38...) show only the sizes the admin set.
@@ -748,19 +804,25 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
             )}
             <span
               className={`rounded-full px-3 py-1 font-medium ${
-                stockCount === 0
+                stockCount === 0 || (selectedSize && selectedSizeStock === 0)
                   ? "bg-[#F9E3E9] text-[#B20947]"
-                  : stockCount <= 5
+                  : selectedSizeStock <= 5
                   ? "bg-[#FFF5F7] text-[#B20947]"
                   : "bg-[#f0f7f1] text-[#3f6a46]"
               }`}
             >
               {stockCount === 0
                 ? "Out of Stock"
-                : stockCount === 1
-                ? "Hurry! Only 1 left in stock!"
-                : stockCount <= 5
-                ? `Only ${stockCount} left in stock!`
+                : !selectedSize || selectedSizeStock === 0
+                ? selectedSize
+                  ? `Size ${selectedSize} — Out of Stock`
+                  : "Select an available size"
+                : selectedSizeStock === 1
+                ? `Hurry! Only 1 left in Size ${selectedSize}!`
+                : selectedSizeStock <= 5
+                ? `Only ${selectedSizeStock} left in Size ${selectedSize}!`
+                : usesSizeStock
+                ? `In Stock · ${selectedSizeStock} left in Size ${selectedSize}`
                 : "In Stock"}
             </span>
           </div>
@@ -790,9 +852,11 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
 
             <div className="mt-3 grid grid-cols-4 gap-2 sm:max-w-md sm:grid-cols-7">
               {displaySizes.map((s) => {
+                const sizeQty = product.sizes.includes(s) ? getProductSizeStock(product, s) : 0;
                 const available =
                   stockCount > 0 &&
                   product.sizes.includes(s) &&
+                  sizeQty > 0 &&
                   !(product.soldOutSizes ?? []).includes(s);
                 const active = selectedSize === s;
                 return (
@@ -801,8 +865,16 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
                     type="button"
                     disabled={!available}
                     aria-pressed={active}
+                    title={
+                      !available
+                        ? `Size ${s} — Out of Stock`
+                        : usesSizeStock
+                          ? `Size ${s} (${sizeQty} available)`
+                          : `Size ${s}`
+                    }
                     onClick={() => {
                       setSelectedSize(s);
+                      setQty((prev) => Math.max(1, Math.min(prev, sizeQty)));
                       setFeedback(null);
                     }}
                     style={available ? undefined : { backgroundImage: SLASH }}
@@ -819,14 +891,27 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
                 );
               })}
             </div>
+            {stockCount > 0 && selectedSize && selectedSizeStock > 0 && usesSizeStock && (
+              <p className="mt-2 text-[12px] text-[#6f6565]">
+                {selectedSizeStock <= 5 ? (
+                  <span className="font-medium text-[#B20947]">
+                    Only {selectedSizeStock} piece{selectedSizeStock === 1 ? "" : "s"} remaining in Size {selectedSize}.
+                  </span>
+                ) : (
+                  <span>
+                    Size <strong>{selectedSize}</strong> is in stock ({selectedSizeStock} available).
+                  </span>
+                )}
+              </p>
+            )}
           </div>
 
           {/* Quantity + Add to Cart */}
           <div className="mt-6 flex flex-wrap items-center gap-3">
-            <div className={`flex h-12 items-center rounded-[10px] border border-[#E8B8C5] bg-white ${stockCount === 0 ? "opacity-40 pointer-events-none" : ""}`}>
+            <div className={`flex h-12 items-center rounded-[10px] border border-[#E8B8C5] bg-white ${selectedSizeStock <= 0 ? "opacity-40 pointer-events-none" : ""}`}>
               <button
                 type="button"
-                disabled={qty <= 1 || stockCount === 0}
+                disabled={qty <= 1 || selectedSizeStock <= 0}
                 aria-label="Decrease quantity"
                 onClick={() => setQty((q) => Math.max(1, q - 1))}
                 className={`flex h-full w-10 items-center justify-center text-[#332B2B] hover:text-[#B20947] disabled:text-black/30 disabled:cursor-not-allowed ${focusRing}`}
@@ -834,19 +919,19 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
                 <Minus size={16} />
               </button>
               <span className="min-w-8 text-center text-[15px] font-medium text-[#332B2B]">
-                {stockCount === 0 ? 0 : qty}
+                {selectedSizeStock <= 0 ? 0 : qty}
               </span>
               <button
                 type="button"
-                disabled={qty >= stockCount || stockCount === 0}
+                disabled={qty >= selectedSizeStock || selectedSizeStock <= 0}
                 aria-label="Increase quantity"
                 onClick={() => {
-                  if (qty < stockCount) {
+                  if (qty < selectedSizeStock) {
                     setQty((q) => q + 1);
                   } else {
                     setFeedback({
                       type: "error",
-                      text: `Sorry! Only ${stockCount} unit${stockCount === 1 ? "" : "s"} currently available in stock.`,
+                      text: `Sorry! Only ${selectedSizeStock} unit${selectedSizeStock === 1 ? "" : "s"} currently available in Size ${selectedSize}.`,
                     });
                   }
                 }}
@@ -858,14 +943,22 @@ function ProductDetailContent({ product }: { product: Product | AdminProduct }) 
 
             <button
               type="button"
-              disabled={stockCount === 0}
+              disabled={stockCount === 0 || !selectedSize || selectedSizeStock <= 0}
               onClick={handleAddToCart}
               className={`${solidBtn} h-12 flex-1 gap-2 ${
-                stockCount === 0 ? "opacity-60 cursor-not-allowed !bg-[#8F3057] !border-[#8F3057]" : ""
+                stockCount === 0 || !selectedSize || selectedSizeStock <= 0
+                  ? "opacity-60 cursor-not-allowed !bg-[#8F3057] !border-[#8F3057]"
+                  : ""
               }`}
             >
               <ShoppingBag size={18} strokeWidth={1.7} />
-              {stockCount === 0 ? "Out of Stock" : addedToCart ? "Added to Cart ✓" : "Add to Cart"}
+              {stockCount === 0
+                ? "Out of Stock"
+                : !selectedSize || selectedSizeStock <= 0
+                ? "Size Out of Stock"
+                : addedToCart
+                ? "Added to Cart ✓"
+                : "Add to Cart"}
             </button>
 
             <button

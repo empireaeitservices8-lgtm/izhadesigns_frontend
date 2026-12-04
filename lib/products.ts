@@ -24,6 +24,15 @@ export type ProductReview = {
   text: string;
 };
 
+export type ProductVariant = {
+  id?: string;
+  productId?: string;
+  size: string;
+  stock: number;
+  sku?: string | null;
+  isActive?: boolean;
+};
+
 export type Product = {
   id: string;
   name: string;
@@ -35,6 +44,9 @@ export type Product = {
   inStock?: boolean;
   sizes: string[];
   soldOutSizes?: string[];
+  sizeStock?: Record<string, number>;
+  variants?: ProductVariant[];
+  hasSizeStock?: boolean;
   image: string;
   gallery: string[];
   isNew?: boolean;
@@ -48,6 +60,77 @@ export type Product = {
   fit: string;
   reviews: ProductReview[];
 };
+
+export function hasSizeWiseInventory(product?: Partial<Product> | null): boolean {
+  if (!product) return false;
+  if (product.hasSizeStock === true) return true;
+  if (product.sizeStock && Object.keys(product.sizeStock).length > 0) return true;
+  if (Array.isArray(product.variants) && product.variants.length > 0) return true;
+  return false;
+}
+
+export function getSizeStockMap(product?: Partial<Product> | null): Record<string, number> {
+  const map: Record<string, number> = {};
+  if (!product) return map;
+  if (Array.isArray(product.variants) && product.variants.length > 0) {
+    for (const v of product.variants) {
+      if (v && v.size) {
+        map[String(v.size).trim().toUpperCase()] = Math.max(0, Math.floor(Number(v.stock) || 0));
+      }
+    }
+  }
+  if (product.sizeStock && typeof product.sizeStock === "object") {
+    for (const [k, v] of Object.entries(product.sizeStock)) {
+      map[String(k).trim().toUpperCase()] = Math.max(0, Math.floor(Number(v) || 0));
+    }
+  }
+  return map;
+}
+
+export function getProductTotalStock(product?: Partial<Product> | null): number {
+  if (!product) return 0;
+  if (hasSizeWiseInventory(product)) {
+    const map = getSizeStockMap(product);
+    const sizes = Array.isArray(product.sizes) && product.sizes.length > 0
+      ? product.sizes.map((s) => String(s).trim().toUpperCase())
+      : Object.keys(map);
+    return sizes.reduce((sum, sz) => sum + (map[sz] ?? 0), 0);
+  }
+  return product.stock !== undefined && product.stock !== null
+    ? Math.max(0, Math.floor(Number(product.stock) || 0))
+    : 15;
+}
+
+export function getProductSizeStock(product: Partial<Product> | null | undefined, size?: string | null): number {
+  if (!product) return 0;
+  const normSize = String(size || "").trim().toUpperCase();
+  if (hasSizeWiseInventory(product)) {
+    const map = getSizeStockMap(product);
+    if (!normSize) {
+      return getProductTotalStock(product);
+    }
+    return map[normSize] !== undefined ? map[normSize] : 0;
+  }
+  if (
+    normSize &&
+    Array.isArray(product.soldOutSizes) &&
+    product.soldOutSizes.some((s) => String(s).trim().toUpperCase() === normSize)
+  ) {
+    return 0;
+  }
+  return product.stock !== undefined && product.stock !== null
+    ? Math.max(0, Math.floor(Number(product.stock) || 0))
+    : 15;
+}
+
+export function getSizeStockBreakdown(product?: Partial<Product> | null): Array<{ size: string; stock: number }> {
+  if (!product || !hasSizeWiseInventory(product)) return [];
+  const map = getSizeStockMap(product);
+  const sizes = Array.isArray(product.sizes) && product.sizes.length > 0
+    ? product.sizes.map((s) => String(s).trim().toUpperCase())
+    : Object.keys(map);
+  return sizes.map((size) => ({ size, stock: map[size] ?? 0 }));
+}
 
 export const COLLECTION_META: Record<
   CategorySlug,

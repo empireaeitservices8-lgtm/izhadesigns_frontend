@@ -14,6 +14,11 @@ import {
   type DemoOrder,
   type OrderStatus,
 } from "@/lib/demo-store";
+import {
+  getProductTotalStock,
+  getSizeStockBreakdown,
+  hasSizeWiseInventory,
+} from "@/lib/products";
 import AdminShell from "@/components/admin/AdminShell";
 import { serif } from "@/components/izha/ui";
 import { apiUrl } from "@/lib/api-config";
@@ -230,7 +235,7 @@ export default function AdminDashboardPage() {
 
   // Sync actual inventory, customers and orders information from the database
   useEffect(() => {
-    fetch(apiUrl("/products"))
+    fetch(apiUrl("/products"), { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.products) && data.products.length > 0) {
@@ -242,13 +247,16 @@ export default function AdminDashboardPage() {
                 name: p.name,
                 category: p.category || "Dresses",
                 categorySlug: p.categorySlug || "dresses",
-                color: existing?.color || "Dusty Rose",
+                color: p.color || existing?.color || "Dusty Rose",
                 price: Number(p.price),
                 mrp: Number(p.mrp || p.price),
                 stock: p.stock !== undefined && p.stock !== null ? Number(p.stock) : 15,
                 soldCount: existing?.soldCount || 0,
                 sizes: Array.isArray(p.sizes) ? p.sizes : ["S", "M", "L", "XL"],
                 soldOutSizes: Array.isArray(p.soldOutSizes) ? p.soldOutSizes : [],
+                sizeStock: p.sizeStock || {},
+                variants: Array.isArray(p.variants) ? p.variants : [],
+                hasSizeStock: Boolean(p.hasSizeStock),
                 image: p.image || "/images/about.jpg",
                 gallery: Array.isArray(p.gallery) ? p.gallery : [p.image || "/images/about.jpg"],
                 createdAt: p.createdAt || new Date().toISOString(),
@@ -458,11 +466,34 @@ export default function AdminDashboardPage() {
       .sort((a, b) => b.soldCount - a.soldCount)
       .slice(0, 5);
 
-    const lowStockList = activeProducts
-      .filter((p) => p.stock <= LOW_STOCK)
-      .sort((a, b) => a.stock - b.stock)
-      .slice(0, 5);
-    const lowStockCount = activeProducts.filter((p) => p.stock <= LOW_STOCK).length;
+    const lowStockMatches = activeProducts.filter((p) => {
+      const total = getProductTotalStock(p);
+      if (total <= LOW_STOCK) return true;
+      if (hasSizeWiseInventory(p)) {
+        return getSizeStockBreakdown(p).some((s) => s.stock <= LOW_STOCK);
+      }
+      return false;
+    });
+
+    const getMinStock = (p: AdminProduct) => {
+      if (hasSizeWiseInventory(p)) {
+        const bd = getSizeStockBreakdown(p);
+        if (bd.length > 0) return Math.min(...bd.map((s) => s.stock));
+      }
+      return getProductTotalStock(p);
+    };
+
+    const lowStockList = [...lowStockMatches]
+      .sort((a, b) => {
+        const aTotal = getProductTotalStock(a);
+        const bTotal = getProductTotalStock(b);
+        if ((aTotal <= 0) !== (bTotal <= 0)) return aTotal <= 0 ? -1 : 1;
+        const minDiff = getMinStock(a) - getMinStock(b);
+        if (minDiff !== 0) return minDiff;
+        return aTotal - bTotal;
+      })
+      .slice(0, 6);
+    const lowStockCount = lowStockMatches.length;
 
     const statusCount = new Map<string, number>();
     for (const s of STATUSES) statusCount.set(s, 0);
@@ -637,39 +668,73 @@ export default function AdminDashboardPage() {
           )}
         </Panel>
 
-        <Panel title="Low stock items" note={`Styles with ${LOW_STOCK} or fewer units left (${m.lowStockCount} need attention)`}>
+        <Panel title="Low stock items" note={`Styles or individual sizes with ${LOW_STOCK} or fewer units left (${m.lowStockCount} need attention)`}>
           {m.lowStockList.length === 0 ? (
-            <p className="m-0 text-[14px] text-black/55">All styles have enough stock.</p>
+            <p className="m-0 text-[14px] text-black/55">All styles and sizes have enough stock.</p>
           ) : (
             <ul className="m-0 list-none p-0">
-              {m.lowStockList.map((p) => (
-                <li key={p.id} className="flex items-center justify-between gap-3 border-b border-black/5 py-3 last:border-0">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <div className="relative h-11 w-9 shrink-0 overflow-hidden rounded-sm border border-[#E8CFD2] bg-[#FFF5F7]">
-                      <Image
-                        src={p.image || "/images/about.jpg"}
-                        alt={p.name}
-                        fill
-                        sizes="36px"
-                        unoptimized={p.image?.startsWith("data:")}
-                        className="object-cover"
-                      />
+              {m.lowStockList.map((p) => {
+                const totalStock = getProductTotalStock(p);
+                const usesSizeStock = hasSizeWiseInventory(p);
+                const breakdown = usesSizeStock ? getSizeStockBreakdown(p) : [];
+                const isFullyOut = totalStock <= 0;
+                const isTotalLow = totalStock > 0 && totalStock <= LOW_STOCK;
+
+                return (
+                  <li key={p.id} className="flex items-start justify-between gap-3 border-b border-black/5 py-3 last:border-0">
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <div className="relative h-11 w-9 shrink-0 overflow-hidden rounded-sm border border-[#E8CFD2] bg-[#FFF5F7]">
+                        <Image
+                          src={p.image || "/images/about.jpg"}
+                          alt={p.name}
+                          fill
+                          sizes="36px"
+                          unoptimized={p.image?.startsWith("data:")}
+                          className="object-cover"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="m-0 truncate text-[14px] font-medium text-[#332B2B]">{p.name}</p>
+                        <p className="lining-nums m-0 mt-0.5 text-[11px] text-black/50">
+                          Total Stock: <strong className={isFullyOut ? "text-[#B20947]" : "text-[#332B2B]"}>{totalStock}</strong> unit{totalStock === 1 ? "" : "s"}
+                          {!usesSizeStock && " · Legacy stock"}
+                        </p>
+                        {usesSizeStock && breakdown.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {breakdown.map((entry) => {
+                              const isOut = entry.stock <= 0;
+                              const isLow = entry.stock > 0 && entry.stock <= LOW_STOCK;
+                              return (
+                                <span
+                                  key={entry.size}
+                                  className={`lining-nums rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                    isOut
+                                      ? "border-[#e3d9d9] bg-[#f3efef] text-[#7a7070] line-through"
+                                      : isLow
+                                        ? "border-[#E99A9F] bg-[#FFF5F7] text-[#B20947] font-semibold"
+                                        : "border-[#E8CFD2] bg-[#FFFBF5] text-[#332B2B]"
+                                  }`}
+                                >
+                                  {entry.size}: {entry.stock}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="m-0 truncate text-[14px] font-medium text-[#332B2B]">{p.name}</p>
-                      <p className="m-0 mt-0.5 text-[11px] text-black/45">
-                        ID: {p.id} · {p.stock <= 0 ? "0 units left" : `${p.stock} unit${p.stock === 1 ? "" : "s"} left`}
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`lining-nums shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${p.stock <= 0 ? "bg-[#f3efef] text-[#6f6565]" : "bg-[#FFF5F7] text-[#B20947]"
+                    <span
+                      className={`lining-nums shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.12em] ${
+                        isFullyOut
+                          ? "bg-[#f3efef] text-[#6f6565]"
+                          : "bg-[#FFF5F7] text-[#B20947]"
                       }`}
-                  >
-                    {p.stock <= 0 ? "Out of Stock" : "Low Stock"}
-                  </span>
-                </li>
-              ))}
+                    >
+                      {isFullyOut ? "Out of Stock" : isTotalLow ? "Low Stock" : "Low Size"}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
           <Link

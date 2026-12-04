@@ -26,6 +26,7 @@ import {
   type AppUser,
   type CartItem,
 } from "@/lib/izha-store";
+import { getProductSizeStock, type Product } from "@/lib/products";
 import { apiUrl } from "@/lib/api-config";
 import {
   DEFAULT_ADMIN_PRODUCTS,
@@ -106,10 +107,30 @@ export default function CheckoutPage() {
     KEYS.adminProducts,
     []
   );
+  const [liveProductsMap, setLiveProductsMap] = useState<Record<string, Partial<Product>>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     trackEvent("checkout_start");
+    fetch(apiUrl("/products"), { cache: "no-store" })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.success && Array.isArray(data.products)) {
+          const map: Record<string, Partial<Product>> = {};
+          for (const p of data.products) {
+            map[String(p.id)] = {
+              stock: p.stock !== undefined && p.stock !== null ? Number(p.stock) : 15,
+              sizes: p.sizes || [],
+              soldOutSizes: p.soldOutSizes || [],
+              sizeStock: p.sizeStock || {},
+              variants: Array.isArray(p.variants) ? p.variants : [],
+              hasSizeStock: Boolean(p.hasSizeStock),
+            };
+          }
+          setLiveProductsMap(map);
+        }
+      })
+      .catch(() => {});
     fetch("/api/coupons")
       .then((res) => res.json())
       .then((data) => {
@@ -538,16 +559,19 @@ export default function CheckoutPage() {
       });
     }
 
-    // Check inventory availability before proceeding
+    // Check size-wise inventory availability before proceeding
     for (const item of cart) {
-      const prod = adminProducts.find((p) => String(p.id) === String(item.id));
+      const liveProd = liveProductsMap[String(item.id)];
+      const cachedProd = adminProducts.find((p) => String(p.id) === String(item.id));
+      const prod = liveProd || cachedProd;
       if (prod) {
-        if (prod.stock <= 0) {
-          return setError(`Sorry! "${item.name}" is currently out of stock.`);
+        const avail = getProductSizeStock(prod, item.size);
+        if (avail <= 0) {
+          return setError(`Sorry! Size ${item.size} of "${item.name}" is currently out of stock.`);
         }
-        if (item.qty > prod.stock) {
+        if (item.qty > avail) {
           return setError(
-            `Sorry! Only ${prod.stock} units of "${item.name}" are available. Please update your cart quantity.`
+            `Sorry! Only ${avail} unit${avail === 1 ? "" : "s"} of "${item.name}" (Size ${item.size}) available. Please update your cart quantity.`
           );
         }
       }
@@ -1690,9 +1714,12 @@ export default function CheckoutPage() {
 
               {(() => {
                 const hasStockIssue = cart.some((item) => {
-                  const prod = adminProducts.find((p) => String(p.id) === String(item.id));
+                  const prod =
+                    liveProductsMap[String(item.id)] ||
+                    adminProducts.find((p) => String(p.id) === String(item.id));
                   if (!prod) return false;
-                  return prod.stock <= 0 || item.qty > prod.stock;
+                  const avail = getProductSizeStock(prod, item.size);
+                  return avail <= 0 || item.qty > avail;
                 });
                 return (
                   <>
