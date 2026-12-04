@@ -391,10 +391,19 @@ function OrderDetailsInner() {
         if (data && Array.isArray(data.updatedProducts) && data.updatedProducts.length > 0) {
           setProducts(data.updatedProducts);
           if (typeof window !== "undefined") {
+            try {
+              localStorage.setItem(KEYS.adminProducts, JSON.stringify(data.updatedProducts));
+            } catch (_) {}
             window.dispatchEvent(
               new CustomEvent("izha-store-sync", { detail: KEYS.adminProducts })
             );
           }
+        }
+        if (data?.stockRestored && Number(data.totalUnitsRestored) > 0) {
+          setSrNotice({
+            type: "success",
+            text: `Order cancelled. Automatically restored ${data.totalUnitsRestored} unit${data.totalUnitsRestored === 1 ? "" : "s"} back to inventory.`,
+          });
         }
       })
       .catch(() => {});
@@ -648,6 +657,15 @@ function OrderDetailsInner() {
         setSrNotice({ type: "error", text: data.message || "Failed to cancel Shiprocket shipment." });
       } else {
         if (data.order) applyShiprocketUpdate(data.order);
+        if (Array.isArray(data.updatedProducts) && data.updatedProducts.length > 0) {
+          setProducts(data.updatedProducts);
+          if (typeof window !== "undefined") {
+            try {
+              localStorage.setItem(KEYS.adminProducts, JSON.stringify(data.updatedProducts));
+            } catch (_) {}
+            window.dispatchEvent(new CustomEvent("izha-store-sync", { detail: KEYS.adminProducts }));
+          }
+        }
         setSrNotice({ type: "success", text: data.message || "Shiprocket shipment cancelled." });
       }
     } catch {

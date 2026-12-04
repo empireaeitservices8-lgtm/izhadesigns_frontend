@@ -178,6 +178,9 @@ function TrackOrderContent() {
   const [showAllOrders, setShowAllOrders] = useState(false);
   const [liveTracking, setLiveTracking] = useState<LiveShiprocketTracking | null>(null);
   const [liveTrackingLoading, setLiveTrackingLoading] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   const lookupOrders = async (phoneToQuery: string) => {
     const cleanPhone = phoneToQuery.replace(/\D/g, "");
@@ -307,9 +310,66 @@ function TrackOrderContent() {
     setOrders([]);
     setErrorMessage(null);
     setShowAllOrders(false);
+    setConfirmCancel(false);
+    setCancelNotice(null);
   };
 
   const activeOrder = orders.find((o) => o.orderNumber === selectedOrderNumber) || orders[0];
+
+  const canCancelActiveOrder = Boolean(
+    activeOrder &&
+      ["Pending", "Order Placed", "Confirmed", "Processing", "Packed"].includes(
+        String(activeOrder.status || "").trim()
+      )
+  );
+
+  const handleCancelOrder = async () => {
+    if (!activeOrder || cancelling) return;
+    setCancelling(true);
+    setCancelNotice(null);
+    try {
+      const token = typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null;
+      const res = await fetch(apiUrl(`/orders/${encodeURIComponent(activeOrder.orderNumber)}/cancel`), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ phone: phone || paramPhone }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setCancelNotice({
+          type: "error",
+          text: data.message || "Unable to cancel this order.",
+        });
+      } else {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.orderNumber === activeOrder.orderNumber ? { ...o, status: "Cancelled" } : o
+          )
+        );
+        if (Array.isArray(data.updatedProducts) && data.updatedProducts.length > 0 && typeof window !== "undefined") {
+          try {
+            localStorage.setItem(KEYS.adminProducts, JSON.stringify(data.updatedProducts));
+            window.dispatchEvent(new CustomEvent("izha-store-sync", { detail: KEYS.adminProducts }));
+          } catch (_) {}
+        }
+        setCancelNotice({
+          type: "success",
+          text: data.message || "Your order has been cancelled successfully.",
+        });
+      }
+    } catch {
+      setCancelNotice({
+        type: "error",
+        text: "Unable to cancel this order right now. Please try again.",
+      });
+    } finally {
+      setCancelling(false);
+      setConfirmCancel(false);
+    }
+  };
 
   // Fetch live Shiprocket courier checkpoints whenever an order has a Shiprocket AWB
   useEffect(() => {
@@ -788,7 +848,19 @@ function TrackOrderContent() {
               </div>
 
               {/* Actions */}
-              <div className="flex flex-col gap-3 border-t border-[#E8CFD2] pt-4 sm:flex-row sm:items-center sm:justify-between">
+              {cancelNotice && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-[13px] ${
+                    cancelNotice.type === "success"
+                      ? "border-[#c7dfc9] bg-[#eef7f0] text-[#3a6b42]"
+                      : "border-[#F9E3E9] bg-[#FFF5F7] text-[#B20947]"
+                  }`}
+                >
+                  {cancelNotice.text}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-3 border-t border-[#E8CFD2] pt-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                 <a
                   href={whatsappInquiryUrl}
                   target="_blank"
@@ -799,14 +871,50 @@ function TrackOrderContent() {
                   Need help? WhatsApp us about this order
                 </a>
 
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  className={`${outlineBtn} !py-2 text-[12px] gap-1.5`}
-                >
-                  <RotateCcw size={14} />
-                  Check Another Number
-                </button>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {canCancelActiveOrder && (
+                    confirmCancel ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={cancelling}
+                          onClick={handleCancelOrder}
+                          className="rounded-full bg-[#B20947] px-4 py-2 text-[12px] font-semibold text-white hover:bg-[#8F0638] disabled:opacity-50"
+                        >
+                          {cancelling ? "Cancelling..." : "Confirm Cancellation"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={cancelling}
+                          onClick={() => setConfirmCancel(false)}
+                          className={`${outlineBtn} !py-2 text-[12px]`}
+                        >
+                          Keep Order
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancelNotice(null);
+                          setConfirmCancel(true);
+                        }}
+                        className="rounded-full border border-[#B20947]/40 px-4 py-2 text-[12px] font-semibold text-[#B20947] hover:bg-[#FFF5F7]"
+                      >
+                        Cancel Order
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className={`${outlineBtn} !py-2 text-[12px] gap-1.5`}
+                  >
+                    <RotateCcw size={14} />
+                    Check Another Number
+                  </button>
+                </div>
               </div>
             </div>
           </div>

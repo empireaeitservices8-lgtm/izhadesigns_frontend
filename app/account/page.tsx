@@ -295,6 +295,52 @@ function SignedIn({
   }, [dbOrders, user]);
 
   const visibleOrders = showAllOrders ? myOrders : myOrders.slice(0, 4);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null);
+  const [cancelBanner, setCancelBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  const canCustomerCancel = (status: string) =>
+    ["Pending", "Order Placed", "Confirmed", "Processing", "Packed"].includes(String(status || "").trim());
+
+  const handleCustomerCancelOrder = async (orderId: string) => {
+    if (cancellingOrderId) return;
+    setCancellingOrderId(orderId);
+    setCancelBanner(null);
+    try {
+      const token = typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null;
+      const res = await fetch(apiUrl(`/orders/${encodeURIComponent(orderId)}/cancel`), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ phone: user.phone || "" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setCancelBanner({ type: "error", text: data.message || "Unable to cancel this order." });
+      } else {
+        setDbOrders((prev) =>
+          prev.map((o) => (o.id === orderId ? { ...o, status: "Cancelled" } : o))
+        );
+        if (Array.isArray(data.updatedProducts) && data.updatedProducts.length > 0 && typeof window !== "undefined") {
+          try {
+            localStorage.setItem(KEYS.adminProducts, JSON.stringify(data.updatedProducts));
+            window.dispatchEvent(new CustomEvent("izha-store-sync", { detail: KEYS.adminProducts }));
+          } catch (_) {}
+        }
+        setCancelBanner({
+          type: "success",
+          text: data.message || `Order ${orderId} has been cancelled.`,
+        });
+      }
+    } catch {
+      setCancelBanner({ type: "error", text: "Unable to cancel order right now. Please try again." });
+    } finally {
+      setCancellingOrderId(null);
+      setConfirmCancelId(null);
+    }
+  };
 
   const goToOrders = () => {
     setTab("orders");
@@ -406,6 +452,18 @@ function SignedIn({
               </Link>
             </div>
 
+            {cancelBanner && (
+              <div
+                className={`mt-3 rounded-xl border px-3.5 py-2.5 text-[13px] ${
+                  cancelBanner.type === "success"
+                    ? "border-[#c7dfc9] bg-[#eef7f0] text-[#3a6b42]"
+                    : "border-[#F9E3E9] bg-[#FFF5F7] text-[#B20947]"
+                }`}
+              >
+                {cancelBanner.text}
+              </div>
+            )}
+
             {myOrders.length === 0 ? (
               <p className="mt-5 text-[14px] text-[#6f6565]">No orders yet. Your orders will show here.</p>
             ) : (
@@ -426,7 +484,7 @@ function SignedIn({
                           {ord.createdAt} · {ord.items.length} {ord.items.length === 1 ? "item" : "items"} · {ord.paymentMethod}
                         </p>
                       </div>
-                      <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 shrink-0">
                         <p className={`${serif} text-[20px] font-medium text-[#B20947]`}>{inr(ord.total)}</p>
                         <Link
                           href={`/track-order?orderId=${encodeURIComponent(ord.id)}`}
@@ -434,6 +492,39 @@ function SignedIn({
                         >
                           Track Status <ChevronRight size={14} />
                         </Link>
+                        {canCustomerCancel(ord.status) && (
+                          confirmCancelId === ord.id ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={cancellingOrderId === ord.id}
+                                onClick={() => handleCustomerCancelOrder(ord.id)}
+                                className="rounded-full bg-[#B20947] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#8F0638] disabled:opacity-50"
+                              >
+                                {cancellingOrderId === ord.id ? "Cancelling..." : "Confirm Cancel"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cancellingOrderId === ord.id}
+                                onClick={() => setConfirmCancelId(null)}
+                                className="rounded-full border border-[#E8CFD2] px-2.5 py-1 text-[11px] font-medium text-[#6f6565] hover:bg-white"
+                              >
+                                Keep
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelBanner(null);
+                                setConfirmCancelId(ord.id);
+                              }}
+                              className="rounded-full border border-[#E8B8C5] px-2.5 py-1 text-[11px] font-medium text-[#B20947] hover:bg-[#FFF5F7]"
+                            >
+                              Cancel Order
+                            </button>
+                          )
+                        )}
                       </div>
                     </div>
 

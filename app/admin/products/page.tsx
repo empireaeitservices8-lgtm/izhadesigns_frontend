@@ -222,7 +222,7 @@ export default function AdminProductsPage() {
   const [deleteTarget, setDeleteTarget] = useState<AdminProduct | null>(null);
 
   useEffect(() => {
-    fetch(apiUrl("/products"))
+    fetch(apiUrl("/products"), { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.success && Array.isArray(data.products) && data.products.length > 0) {
