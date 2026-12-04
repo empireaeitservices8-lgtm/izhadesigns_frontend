@@ -173,6 +173,7 @@ function OrderDetailsInner() {
   const [srCouriers, setSrCouriers] = useState<
     Array<{
       courierId: number;
+      courier_company_id?: number;
       courierName: string;
       rate: number;
       etd?: string | null;
@@ -180,6 +181,8 @@ function OrderDetailsInner() {
       recommended?: boolean;
     }>
   >([]);
+  const [srCouriersLoaded, setSrCouriersLoaded] = useState(false);
+  const [srCouriersError, setSrCouriersError] = useState<string | null>(null);
   const [srSelectedCourierId, setSrSelectedCourierId] = useState<string>("");
   const [srPickupDone, setSrPickupDone] = useState(false);
 
@@ -299,40 +302,72 @@ function OrderDetailsInner() {
       !String(order.trackingNumber).startsWith("pay_")
   );
 
-  // Auto-load available Shiprocket couriers when shipment is created and AWB is not yet assigned
+  // Reset cached courier selection when switching orders, and auto-fetch live order-specific couriers
+  useEffect(() => {
+    setSrCouriers([]);
+    setSrSelectedCourierId("");
+    setSrCouriersLoaded(false);
+    setSrCouriersError(null);
+  }, [order?.id]);
+
   useEffect(() => {
     if (!order?.id || !order.shiprocketShipmentId || hasValidAwb || order.status === "Cancelled") {
       return;
     }
-    if (srCouriers.length > 0) return;
+    if (srCouriersLoaded) return;
 
     const adminToken = typeof window !== "undefined" ? localStorage.getItem("izha_admin_token") : null;
     const token = adminToken || (typeof window !== "undefined" ? localStorage.getItem(KEYS.token) : null);
     let cancelled = false;
 
-    fetch(
-      apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/couriers?weight=${encodeURIComponent(srWeight || "0.5")}`),
-      {
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          "x-admin-request": "true",
-        },
-      }
-    )
+    const query = new URLSearchParams({
+      weight: srWeight || "0.5",
+      length: srLength || "30",
+      breadth: srBreadth || "25",
+      height: srHeight || "5",
+      _: String(Date.now()),
+    });
+
+    fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/couriers?${query.toString()}`), {
+      cache: "no-store",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "x-admin-request": "true",
+      },
+    })
       .then((res) => res.json())
       .then((data) => {
-        if (!cancelled && data?.success && Array.isArray(data.couriers) && data.couriers.length > 0) {
+        if (cancelled) return;
+        setSrCouriersLoaded(true);
+        if (data?.success && Array.isArray(data.couriers) && data.couriers.length > 0) {
           setSrCouriers(data.couriers);
-          const defaultId = data.recommendedCourier?.courierId || data.couriers[0]?.courierId;
+          setSrCouriersError(null);
+          const defaultId =
+            data.recommendedCourier?.courier_company_id ||
+            data.recommendedCourier?.courierId ||
+            data.couriers[0]?.courier_company_id ||
+            data.couriers[0]?.courierId;
           if (defaultId) setSrSelectedCourierId(String(defaultId));
+        } else {
+          setSrCouriers([]);
+          setSrSelectedCourierId("");
+          setSrCouriersError(
+            data?.message ||
+              `No serviceable courier was returned by Shiprocket for PIN ${order.pincode || "N/A"}.`
+          );
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) {
+          setSrCouriersLoaded(true);
+          setSrCouriersError("Unable to load live courier availability from Shiprocket.");
+        }
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [order?.id, order?.shiprocketShipmentId, order?.status, hasValidAwb, srCouriers.length, srWeight]);
+  }, [order?.id, order?.shiprocketShipmentId, order?.status, order?.pincode, hasValidAwb, srCouriersLoaded, srWeight, srLength, srBreadth, srHeight]);
 
   if (!order) {
     if (loading) {
@@ -496,27 +531,51 @@ function OrderDetailsInner() {
     if (!order || srBusy) return;
     setSrBusy("couriers");
     setSrNotice(null);
+    setSrCouriersError(null);
     try {
+      const query = new URLSearchParams({
+        weight: srWeight || "0.5",
+        length: srLength || "30",
+        breadth: srBreadth || "25",
+        height: srHeight || "5",
+        _: String(Date.now()),
+      });
       const res = await fetch(
-        apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/couriers?weight=${encodeURIComponent(srWeight || "0.5")}`),
-        { headers: getAuthHeaders() }
+        apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/couriers?${query.toString()}`),
+        { cache: "no-store", headers: getAuthHeaders() }
       );
       const data = await res.json().catch(() => ({}));
+      setSrCouriersLoaded(true);
       if (!res.ok || !data.success) {
-        setSrNotice({ type: "error", text: data.message || "Failed to fetch courier options." });
+        setSrCouriers([]);
+        setSrSelectedCourierId("");
+        const msg = data.message || "Failed to fetch courier options.";
+        setSrCouriersError(msg);
+        setSrNotice({ type: "error", text: msg });
       } else if (!Array.isArray(data.couriers) || data.couriers.length === 0) {
         setSrCouriers([]);
-        setSrNotice({ type: "error", text: "No serviceable couriers found for this PIN code." });
+        setSrSelectedCourierId("");
+        const msg =
+          data.message ||
+          `No serviceable courier was returned by Shiprocket between ${data.pickupPincode || "pickup"} and ${order.pincode || "delivery"}.`;
+        setSrCouriersError(msg);
+        setSrNotice({ type: "error", text: msg });
       } else {
         setSrCouriers(data.couriers);
-        const defaultId = data.recommendedCourier?.courierId || data.couriers[0]?.courierId;
+        setSrCouriersError(null);
+        const defaultId =
+          data.recommendedCourier?.courier_company_id ||
+          data.recommendedCourier?.courierId ||
+          data.couriers[0]?.courier_company_id ||
+          data.couriers[0]?.courierId;
         if (defaultId) setSrSelectedCourierId(String(defaultId));
         setSrNotice({
           type: "success",
-          text: `${data.couriers.length} courier option${data.couriers.length === 1 ? "" : "s"} loaded. Select one and click Generate AWB.`,
+          text: `${data.couriers.length} serviceable courier${data.couriers.length === 1 ? "" : "s"} loaded from Shiprocket. Select one and click Generate AWB.`,
         });
       }
     } catch {
+      setSrCouriersError("Unable to fetch Shiprocket couriers.");
       setSrNotice({ type: "error", text: "Unable to fetch Shiprocket couriers." });
     } finally {
       setSrBusy(null);
@@ -527,6 +586,7 @@ function OrderDetailsInner() {
     if (!order || srBusy) return;
     setSrBusy("ship");
     setSrNotice(null);
+    setSrCouriersError(null);
     try {
       const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/ship`), {
         method: "POST",
@@ -544,16 +604,30 @@ function OrderDetailsInner() {
         setSrNotice({ type: "error", text: data.message || "Failed to create Shiprocket shipment." });
       } else {
         if (data.order) applyShiprocketUpdate(data.order);
+        setSrCouriersLoaded(true);
         if (Array.isArray(data.couriers) && data.couriers.length > 0) {
           setSrCouriers(data.couriers);
-          const defaultId = data.recommendedCourier?.courierId || data.couriers[0]?.courierId;
+          const defaultId =
+            data.recommendedCourier?.courier_company_id ||
+            data.recommendedCourier?.courierId ||
+            data.couriers[0]?.courier_company_id ||
+            data.couriers[0]?.courierId;
           if (defaultId) setSrSelectedCourierId(String(defaultId));
+        } else {
+          setSrCouriers([]);
+          setSrSelectedCourierId("");
+          if (data.serviceable === false) {
+            setSrCouriersError(data.message || "No serviceable courier was returned by Shiprocket.");
+          }
         }
         const warnText =
           Array.isArray(data.warnings) && data.warnings.length > 0
             ? ` (${data.warnings.join(" ")})`
             : "";
-        setSrNotice({ type: "success", text: `${data.message || "Shiprocket shipment created."}${warnText}` });
+        setSrNotice({
+          type: data.serviceable === false ? "error" : "success",
+          text: `${data.message || "Shiprocket shipment created."}${warnText}`,
+        });
       }
     } catch {
       setSrNotice({ type: "error", text: "Unable to reach Shiprocket backend endpoint." });
@@ -568,7 +642,10 @@ function OrderDetailsInner() {
     setSrNotice(null);
     try {
       const payload: Record<string, any> = {};
-      if (srSelectedCourierId) payload.courierId = Number(srSelectedCourierId);
+      if (srSelectedCourierId) {
+        payload.courierId = Number(srSelectedCourierId);
+        payload.courier_company_id = Number(srSelectedCourierId);
+      }
 
       const res = await fetch(apiUrl(`/shiprocket/orders/${encodeURIComponent(order.id)}/assign-awb`), {
         method: "POST",
@@ -577,6 +654,23 @@ function OrderDetailsInner() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
+        // Refresh courier dropdown automatically if Shiprocket returned updated available couriers
+        if (Array.isArray(data.couriers)) {
+          setSrCouriersLoaded(true);
+          setSrCouriers(data.couriers);
+          if (data.couriers.length > 0) {
+            const nextId =
+              data.recommendedCourier?.courier_company_id ||
+              data.recommendedCourier?.courierId ||
+              data.couriers[0]?.courier_company_id ||
+              data.couriers[0]?.courierId;
+            setSrSelectedCourierId(nextId ? String(nextId) : "");
+            setSrCouriersError(null);
+          } else {
+            setSrSelectedCourierId("");
+            setSrCouriersError(data.message || "No serviceable courier was returned by Shiprocket.");
+          }
+        }
         setSrNotice({ type: "error", text: data.message || "Failed to generate AWB." });
       } else {
         if (data.order) applyShiprocketUpdate(data.order);
@@ -923,18 +1017,21 @@ function OrderDetailsInner() {
                         onChange={(e) => setSrSelectedCourierId(e.target.value)}
                         className={`${inputCls} flex-1 !py-2 text-[13px]`}
                       >
-                        {srCouriers.map((c) => (
-                          <option key={c.courierId} value={String(c.courierId)}>
-                            {c.courierName} · ₹{c.rate.toFixed(0)}
-                            {c.estimatedDeliveryDays ? ` · ~${c.estimatedDeliveryDays}d` : ""}
-                            {c.recommended ? " (Recommended)" : ""}
-                          </option>
-                        ))}
+                        {srCouriers.map((c) => {
+                          const cid = c.courier_company_id || c.courierId;
+                          return (
+                            <option key={cid} value={String(cid)}>
+                              {c.courierName} · ₹{c.rate.toFixed(0)}
+                              {c.estimatedDeliveryDays ? ` · ~${c.estimatedDeliveryDays}d` : ""}
+                              {c.recommended ? " (Recommended)" : ""}
+                            </option>
+                          );
+                        })}
                       </select>
                       <button
                         type="button"
                         onClick={handleAssignAwb}
-                        disabled={srBusy !== null}
+                        disabled={srBusy !== null || !srSelectedCourierId}
                         className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-sm bg-[#B20947] px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
                       >
                         <Truck size={14} />
@@ -942,23 +1039,25 @@ function OrderDetailsInner() {
                       </button>
                     </div>
                   ) : (
-                    <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="space-y-2">
+                      {srCouriersError ? (
+                        <p className="m-0 text-[12px] text-[#B20947]">{srCouriersError}</p>
+                      ) : !srCouriersLoaded ? (
+                        <p className="m-0 text-[12px] text-black/55">
+                          Checking live Shiprocket courier availability...
+                        </p>
+                      ) : (
+                        <p className="m-0 text-[12px] text-[#B20947]">
+                          No serviceable courier was returned by Shiprocket for this shipment.
+                        </p>
+                      )}
                       <button
                         type="button"
                         onClick={handleLoadCouriers}
                         disabled={srBusy !== null}
                         className={`${outlineBtn} !py-2 text-[12px]`}
                       >
-                        {srBusy === "couriers" ? "Fetching Couriers..." : "Load Available Couriers"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAssignAwb}
-                        disabled={srBusy !== null}
-                        className="inline-flex items-center gap-1.5 rounded-sm bg-[#B20947] px-4 py-2 text-[12px] font-semibold uppercase tracking-[0.12em] text-white transition-colors hover:bg-[#8F0638] disabled:opacity-50"
-                      >
-                        <Truck size={14} />
-                        {srBusy === "awb" ? "Generating AWB..." : "Auto-Assign & Generate AWB"}
+                        {srBusy === "couriers" ? "Checking Couriers..." : "Retry Courier Check"}
                       </button>
                     </div>
                   )}
